@@ -28,5 +28,33 @@
       },
       "surface": "#faf5ff"
     }
+  },
+  "terminal": {
+    "scheme": {
+      "name": "autoflows-genshin-raiden",
+      "background": "#3a3a3b",
+      "foreground": "#e3ddee",
+      "cursorColor": "#c58efa",
+      "selectionBackground": "#634482",
+      "black": "#a3a3a4",
+      "red": "#f58c85",
+      "green": "#5af267",
+      "yellow": "#f2cc5a",
+      "blue": "#85a7f5",
+      "purple": "#c591f6",
+      "cyan": "#5ae5f2",
+      "white": "#cdc3df",
+      "brightBlack": "#b3b3b4",
+      "brightRed": "#f69c96",
+      "brightGreen": "#71f37c",
+      "brightYellow": "#f3d371",
+      "brightBlue": "#96b3f6",
+      "brightPurple": "#cda0f7",
+      "brightCyan": "#71e8f3",
+      "brightWhite": "#d3cae2"
+    },
+    "backgroundImage": "art.png",
+    "backgroundImageOpacity": 0.15,
+    "backgroundImageAlignment": "bottomRight"
   }
 }

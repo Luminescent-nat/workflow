@@ -1,23 +1,38 @@
 import { useState } from "react";
 import type { ReactNode } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Plus, Download, Pencil, Trash2, CheckCircle2, Power, Loader2, Plug, Eye, EyeOff, Globe, Server } from "lucide-react";
+import { Plus, Download, Pencil, Trash2, CheckCircle2, Power, Loader2, Plug, Eye, EyeOff, Globe } from "lucide-react";
 import clsx from "clsx";
 import PageHeader from "@/components/PageHeader";
 import Button from "@/components/Button";
 import Modal from "@/components/Modal";
+import ToolToggle from "@/components/ToolToggle";
+import { useToast } from "@/components/Toast";
 import { ipc, type Provider, type Tool } from "@/ipc";
 import { useI18n } from "@/i18n";
-
-const TOOLS: { key: Tool; label: string; icon: typeof Server }[] = [
-  { key: "claude", label: "Claude", icon: Server },
-  { key: "codex", label: "Codex", icon: Server },
-];
 
 const emptyDraft = (tool: Tool): Provider => ({
   id: "", tool, name: "", base_url: "", key: "", model: null,
   wire_api: tool === "codex" ? "chat" : null, active: false,
 });
+
+const TOOL_LABELS: Record<Tool, string> = { claude: "Claude", codex: "Codex", kimi: "Kimi" };
+const BASE_URL_PLACEHOLDERS: Record<Tool, string> = {
+  claude: "https://api.anthropic.com",
+  codex: "https://api.openai.com/v1",
+  kimi: "https://api.kimi.com/coding/v1",
+};
+const MODEL_PLACEHOLDERS: Record<Tool, string> = {
+  claude: "claude-...",
+  codex: "gpt-...",
+  kimi: "kimi-...",
+};
+const TOOL_STORAGE_KEY = "ui.providers.tool";
+
+function loadTool(): Tool {
+  const saved = localStorage.getItem(TOOL_STORAGE_KEY);
+  return saved === "codex" || saved === "kimi" || saved === "claude" ? saved : "claude";
+}
 
 function maskKey(k: string, missingText: string): string {
   if (!k) return missingText;
@@ -46,7 +61,7 @@ function ProviderForm({ draft, onChange, onSubmit, submitting }: {
         <input className="form-input" value={draft.name} onChange={(e) => set({ name: e.target.value })} required placeholder={t("providers.namePlaceholder")} />
       </Field>
       <Field label="Base URL">
-        <input className="form-input" value={draft.base_url} onChange={(e) => set({ base_url: e.target.value })} required placeholder="https://api.example.com/v1" />
+        <input className="form-input" value={draft.base_url} onChange={(e) => set({ base_url: e.target.value })} required placeholder={BASE_URL_PLACEHOLDERS[draft.tool]} />
       </Field>
       <Field label="API Key / Token">
         <div className="flex gap-2">
@@ -59,7 +74,7 @@ function ProviderForm({ draft, onChange, onSubmit, submitting }: {
         <div className="mt-1 text-[11px] text-[var(--brand-400)]">{t("providers.keyHelp")}</div>
       </Field>
       <Field label={t("providers.model")}>
-        <input className="form-input" value={draft.model ?? ""} onChange={(e) => set({ model: e.target.value || null })} placeholder={draft.tool === "claude" ? "claude-..." : "gpt-..."} />
+        <input className="form-input" value={draft.model ?? ""} onChange={(e) => set({ model: e.target.value || null })} placeholder={MODEL_PLACEHOLDERS[draft.tool]} />
       </Field>
       {draft.tool === "codex" && (
         <Field label="wire_api">
@@ -81,39 +96,43 @@ function ProviderForm({ draft, onChange, onSubmit, submitting }: {
 
 export default function Providers() {
   const { t } = useI18n();
+  const toast = useToast();
   const qc = useQueryClient();
-  const [tool, setTool] = useState<Tool>("claude");
+  const [tool, setToolState] = useState<Tool>(loadTool);
   const [draft, setDraft] = useState<Provider | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-
   const { data: providers, isLoading } = useQuery({ queryKey: ["providers", tool], queryFn: () => ipc.listProviders(tool) });
   const invalidate = () => qc.invalidateQueries({ queryKey: ["providers", tool] });
+
+  const setTool = (next: Tool) => {
+    setToolState(next);
+    localStorage.setItem(TOOL_STORAGE_KEY, next);
+  };
 
   const upsert = useMutation({
     mutationFn: (p: Provider) => ipc.upsertProvider(p),
     onSuccess: () => { setDraft(null); invalidate(); },
-    onError: (e) => setMsg({ ok: false, text: String(e) }),
+    onError: (e) => toast.push({ ok: false, text: String(e) }),
   });
   const del = useMutation({
     mutationFn: (id: string) => ipc.deleteProvider(id),
     onSuccess: () => { setConfirmingId(null); invalidate(); },
-    onError: (e) => setMsg({ ok: false, text: String(e) }),
+    onError: (e) => toast.push({ ok: false, text: String(e) }),
   });
   const switchM = useMutation({
     mutationFn: (id: string) => ipc.switchProvider(id),
-    onSuccess: () => { setMsg({ ok: true, text: t("providers.switched") }); invalidate(); },
-    onError: (e) => setMsg({ ok: false, text: String(e) }),
+    onSuccess: () => { toast.push({ ok: true, text: t("providers.switched") }); invalidate(); },
+    onError: (e) => toast.push({ ok: false, text: String(e) }),
   });
   const testM = useMutation({
-    mutationFn: (baseUrl: string) => ipc.testProvider(baseUrl),
-    onSuccess: (text) => setMsg({ ok: true, text }),
-    onError: (e) => setMsg({ ok: false, text: String(e) }),
+    mutationFn: (p: Provider) => ipc.testProvider(p.tool, p.base_url, p.key, p.model),
+    onSuccess: (text) => toast.push({ ok: true, text }),
+    onError: (e) => toast.push({ ok: false, text: String(e) }),
   });
   const importM = useMutation({
     mutationFn: () => ipc.importCurrentProvider(tool),
     onSuccess: (p) => setDraft(p),
-    onError: (e) => setMsg({ ok: false, text: String(e) }),
+    onError: (e) => toast.push({ ok: false, text: String(e) }),
   });
 
   const list = providers ?? [];
@@ -125,7 +144,7 @@ export default function Providers() {
         description={t("providers.description")}
         actions={
           <>
-            <Button variant="default" size="sm" onClick={() => { setMsg(null); importM.mutate(); }} disabled={importM.isPending}>
+            <Button variant="default" size="sm" onClick={() => importM.mutate()} disabled={importM.isPending}>
               {importM.isPending ? <Loader2 className="animate-spin" size={13} /> : <Download size={13} />}
               {t("providers.importCurrent")}
             </Button>
@@ -137,36 +156,14 @@ export default function Providers() {
       />
 
       <div className="px-6 py-5">
-        <div className="mb-5 inline-flex rounded-lg border border-[var(--brand-200)] bg-white p-0.5">
-          {TOOLS.map((t) => (
-            <button
-              key={t.key}
-              onClick={() => setTool(t.key)}
-              className={clsx(
-                "flex items-center gap-2 rounded-md px-4 py-1.5 text-xs font-semibold transition-all",
-                tool === t.key
-                  ? "bg-[var(--accent-600)] text-white shadow-sm"
-                  : "text-[var(--brand-500)] hover:bg-[var(--brand-50)]",
-              )}
-            >
-              <t.icon size={13} />
-              {t.label}
-            </button>
-          ))}
-        </div>
-
-        {msg && (
-          <div className={clsx("mb-4 rounded-xl border px-4 py-2.5 text-xs animate-fade-in", msg.ok ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-red-200 bg-red-50 text-red-700")}>
-            {msg.text}
-          </div>
-        )}
+        <ToolToggle value={tool} onChange={setTool} className="mb-5" />
 
         {isLoading ? (
           <div className="text-sm text-[var(--brand-500)]">{t("common.loading")}</div>
         ) : list.length === 0 ? (
           <div className="empty-state">
             <Globe size={36} className="mb-2 text-[var(--brand-300)]" />
-            {t("providers.empty", { tool: tool === "claude" ? "Claude" : "Codex" })}
+            {t("providers.empty", { tool: TOOL_LABELS[tool] })}
           </div>
         ) : (
           <div className="space-y-3">
@@ -200,13 +197,13 @@ export default function Providers() {
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                     {!p.active && (
-                      <Button variant="primary" size="sm" disabled={switchM.isPending} onClick={() => { setMsg(null); switchM.mutate(p.id); }}>
+                      <Button variant="primary" size="sm" disabled={switchM.isPending} onClick={() => switchM.mutate(p.id)}>
                         {switchM.isPending && switchM.variables === p.id ? <Loader2 className="animate-spin" size={13} /> : <Power size={13} />}
                         {t("providers.switch")}
                       </Button>
                     )}
-                    <Button variant="default" size="sm" disabled={testM.isPending} onClick={() => { setMsg(null); testM.mutate(p.base_url); }}>
-                      {testM.isPending && testM.variables === p.base_url ? <Loader2 className="animate-spin" size={13} /> : <Plug size={13} />}
+                    <Button variant="default" size="sm" disabled={testM.isPending} onClick={() => testM.mutate(p)}>
+                      {testM.isPending && testM.variables?.id === p.id ? <Loader2 className="animate-spin" size={13} /> : <Plug size={13} />}
                       {t("providers.test")}
                     </Button>
                     <Button variant="ghost" size="sm" onClick={() => setDraft(p)}>

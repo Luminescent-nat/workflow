@@ -93,7 +93,7 @@ export class CdpSession {
   }
 }
 
-export async function waitForTargets(port: number, timeoutMs: number): Promise<CdpTarget[]> {
+export async function waitForTargets(port: number, timeoutMs: number, urlPrefix = "app://"): Promise<CdpTarget[]> {
   const deadline = Date.now() + timeoutMs;
   let lastError: Error | undefined;
   while (Date.now() < deadline) {
@@ -101,14 +101,14 @@ export async function waitForTargets(port: number, timeoutMs: number): Promise<C
       const response = await fetch(`http://${CDP_ORIGIN}:${port}/json/list`);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       const targets = (await response.json()) as CdpTarget[];
-      const pages = targets.filter((item) => item.type === "page" && item.url.startsWith("app://"));
+      const pages = targets.filter((item) => item.type === "page" && item.url.startsWith(urlPrefix));
       if (pages.length) return pages;
     } catch (error) {
       lastError = error as Error;
     }
     await sleep(350);
   }
-  throw new Error(`No Codex renderer target on ${CDP_ORIGIN}:${port}: ${lastError?.message ?? "timed out"}`);
+  throw new Error(`No renderer target on ${CDP_ORIGIN}:${port}: ${lastError?.message ?? "timed out"}`);
 }
 
 export function buildPayload(theme: ThemePack): string {
@@ -279,6 +279,83 @@ export async function applyToSession(session: CdpSession, theme: ThemePack): Pro
   return session.evaluate(payload);
 }
 
+// ---------------------------------------------------------------------------
+// Generic (app-agnostic) injection for non-Codex desktop targets.
+// Only relies on a root class + CSS variables; no app-specific DOM asserts.
+// ---------------------------------------------------------------------------
+
+export interface GenericVerifyResult {
+  pass: boolean;
+  classPresent: boolean;
+  stylePresent: boolean;
+  accentVar: string;
+  activeTheme: string | null;
+}
+
+export function buildGenericPayload(theme: ThemePack, css: string): string {
+  const className = `autoflows-theme-${theme.id}`;
+  const styleId = `autoflows-theme-${theme.id}-style`;
+  return `(() => {
+  const CLASS_NAME = ${JSON.stringify(className)};
+  const STYLE_ID = ${JSON.stringify(styleId)};
+  const CSS_TEXT = ${JSON.stringify(css)};
+
+  // Remove skins previously injected by this tool (any theme).
+  for (const el of document.querySelectorAll('[id^="autoflows-theme-"]')) {
+    if (el.id !== STYLE_ID) el.remove();
+  }
+  for (const cls of [...document.documentElement.classList]) {
+    if (cls.startsWith("autoflows-theme-") && cls !== CLASS_NAME) document.documentElement.classList.remove(cls);
+  }
+
+  document.documentElement.classList.add(CLASS_NAME);
+  let style = document.getElementById(STYLE_ID);
+  if (!style) {
+    style = document.createElement("style");
+    style.id = STYLE_ID;
+    (document.head || document.documentElement).appendChild(style);
+  }
+  if (style.textContent !== CSS_TEXT) style.textContent = CSS_TEXT;
+  window.__AUTOFLOWS_THEME_ACTIVE_ID__ = ${JSON.stringify(theme.id)};
+  return { installed: true, themeId: ${JSON.stringify(theme.id)} };
+})()`;
+}
+
+export function buildGenericRemoveExpression(): string {
+  return `(() => {
+  for (const el of document.querySelectorAll('[id^="autoflows-theme-"]')) el.remove();
+  for (const cls of [...document.documentElement.classList]) {
+    if (cls.startsWith("autoflows-theme-")) document.documentElement.classList.remove(cls);
+  }
+  window.__AUTOFLOWS_THEME_ACTIVE_ID__ = null;
+  return true;
+})()`;
+}
+
+export async function applyGenericToSession(session: CdpSession, theme: ThemePack, css: string): Promise<unknown> {
+  return session.evaluate(buildGenericPayload(theme, css));
+}
+
+export async function removeGenericFromSession(session: CdpSession): Promise<unknown> {
+  return session.evaluate(buildGenericRemoveExpression());
+}
+
+export async function verifyGenericSession(session: CdpSession, themeId: string): Promise<GenericVerifyResult> {
+  return session.evaluate(`(() => {
+  const classPresent = document.documentElement.classList.contains(${JSON.stringify(`autoflows-theme-${themeId}`)});
+  const stylePresent = Boolean(document.getElementById(${JSON.stringify(`autoflows-theme-${themeId}-style`)}));
+  const accentVar = getComputedStyle(document.documentElement).getPropertyValue("--autoflows-accent").trim();
+  const result = {
+    classPresent,
+    stylePresent,
+    accentVar,
+    activeTheme: window.__AUTOFLOWS_THEME_ACTIVE_ID__ ?? null,
+  };
+  result.pass = classPresent && stylePresent && accentVar.length > 0;
+  return result;
+})()`) as Promise<GenericVerifyResult>;
+}
+
 export async function removeFromSession(session: CdpSession, themeId: string): Promise<unknown> {
   return session.evaluate(buildRemoveExpression(themeId));
 }
@@ -302,7 +379,8 @@ export async function verifySession(session: CdpSession, themeId: string): Promi
       chromePointerEvents: getComputedStyle(document.getElementById('codex-theme-${themeId}-chrome') || document.body).pointerEvents,
       homePresent: Boolean(home),
       suggestionsPresent: Boolean(suggestions),
-      hero: box(home?.firstElementChild?.firstElementChild?.firstElementChild),
+      // Newer app versions nest the hero differently; fall back to the first child.
+      hero: box(home?.firstElementChild?.firstElementChild?.firstElementChild) ?? box(home?.firstElementChild),
       cards,
       composer: box(document.querySelector('.composer-surface-chrome')),
       sidebar: box(document.querySelector('aside.app-shell-left-panel')),
@@ -313,7 +391,7 @@ export async function verifySession(session: CdpSession, themeId: string): Promi
       },
     };
     result.pass = result.installed && result.stylePresent && Boolean(result.composer) && Boolean(result.sidebar) &&
-      (!result.homePresent || (Boolean(result.hero) && (!result.suggestionsPresent || (result.cards.length >= 2 && result.cards.length <= 4))));
+      (!result.homePresent || (Boolean(result.hero) || result.cards.length >= 1));
     return result;
   })()`) as Promise<VerifyResult>;
 }

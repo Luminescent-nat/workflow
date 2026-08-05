@@ -1,5 +1,6 @@
 //! 功能4:第三方 API 供应商管理与一键切换(仿 cc-switch)。
-//! Claude 写入 ~/.claude/settings.json 的 env;Codex 写入 ~/.codex/config.toml + auth.json。
+//! Claude 写入 ~/.claude/settings.json 的 env;Codex 写入 ~/.codex/config.toml + auth.json;
+//! Kimi Code 写入 $KIMI_CODE_HOME/config.toml(default_model + providers + models)。
 //! 切换前对实时配置文件创建快照,可一键还原。
 
 use std::path::Path;
@@ -12,7 +13,7 @@ use crate::{paths, snapshots, util};
 pub struct Provider {
     #[serde(default)]
     pub id: String,
-    /// "claude" | "codex"
+    /// "claude" | "codex" | "kimi"
     pub tool: String,
     pub name: String,
     pub base_url: String,
@@ -82,6 +83,7 @@ pub fn switch(providers: &mut [Provider], data_dir: &Path, id: &str) -> Result<(
     let files = match p.tool.as_str() {
         "claude" => vec![paths::claude_settings()],
         "codex" => vec![paths::codex_config(), paths::codex_auth()],
+        "kimi" => vec![paths::kimi_config_toml()],
         other => return Err(format!("未知工具: {}", other)),
     };
     snapshots::create(
@@ -96,6 +98,7 @@ pub fn switch(providers: &mut [Provider], data_dir: &Path, id: &str) -> Result<(
     match p.tool.as_str() {
         "claude" => write_claude(&p)?,
         "codex" => write_codex(&p)?,
+        "kimi" => write_kimi(&p)?,
         other => return Err(format!("未知工具: {}", other)),
     }
 
@@ -157,6 +160,19 @@ pub fn import_current(tool: &str) -> Result<Provider, String> {
                 key,
                 model: None,
                 wire_api: Some("chat".into()),
+                active: false,
+            })
+        }
+        "kimi" => {
+            let (base, key, model) = read_kimi_active(&paths::kimi_config_toml());
+            Ok(Provider {
+                id: new_id(),
+                tool: "kimi".into(),
+                name: "当前 Kimi 配置".into(),
+                base_url: base,
+                key,
+                model,
+                wire_api: None,
                 active: false,
             })
         }
@@ -245,6 +261,109 @@ fn read_codex_active_base() -> Option<String> {
     entry.get("base_url")?.as_str().map(|s| s.to_string())
 }
 
+fn write_kimi(p: &Provider) -> Result<(), String> {
+    write_kimi_to(&paths::kimi_config_toml(), p)
+}
+
+/// Kimi 官方默认网关(base_url 为空时兜底)。
+const KIMI_DEFAULT_BASE_URL: &str = "https://api.kimi.com/coding/v1";
+/// [models.<alias>] 的必填字段 max_context_size 默认值。
+const KIMI_DEFAULT_MAX_CONTEXT: i64 = 262144;
+
+/// 写入 Kimi config.toml:default_model + [providers."<slug>"] + [models."<slug>"]。
+/// 定点修改,保留用户其它字段与既有 provider/model 条目。
+pub fn write_kimi_to(cfg_path: &Path, p: &Provider) -> Result<(), String> {
+    let text = std::fs::read_to_string(cfg_path).unwrap_or_default();
+    let mut doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("解析 config.toml 失败: {}", e))?;
+
+    let slug = slugify(&p.name, &p.id);
+    let base_url = if p.base_url.trim().is_empty() {
+        KIMI_DEFAULT_BASE_URL.to_string()
+    } else {
+        p.base_url.clone()
+    };
+    let model = p
+        .model
+        .clone()
+        .filter(|m| !m.trim().is_empty())
+        .unwrap_or_else(|| slug.clone());
+
+    doc["default_model"] = toml_edit::value(slug.clone());
+
+    let mut prov = toml_edit::Table::new();
+    prov["type"] = toml_edit::value("kimi");
+    prov["api_key"] = toml_edit::value(p.key.clone());
+    prov["base_url"] = toml_edit::value(base_url);
+    let providers = doc
+        .entry("providers")
+        .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+    if let Some(t) = providers.as_table_mut() {
+        t.set_implicit(true);
+        t.insert(slug.as_str(), toml_edit::Item::Table(prov));
+    }
+
+    let mut m = toml_edit::Table::new();
+    m["provider"] = toml_edit::value(slug.clone());
+    m["model"] = toml_edit::value(model);
+    m["max_context_size"] = toml_edit::value(KIMI_DEFAULT_MAX_CONTEXT);
+    let models = doc
+        .entry("models")
+        .or_insert(toml_edit::Item::Table(toml_edit::Table::new()));
+    if let Some(t) = models.as_table_mut() {
+        t.set_implicit(true);
+        t.insert(slug.as_str(), toml_edit::Item::Table(m));
+    }
+
+    util::atomic_write(cfg_path, doc.to_string().as_bytes())
+}
+
+/// 逆向解析 Kimi config.toml:default_model → models[alias] → providers[slug]。
+/// 返回 (base_url, api_key, model);文件缺失/字段不全时对应项为空。
+fn read_kimi_active(cfg_path: &Path) -> (String, String, Option<String>) {
+    let text = std::fs::read_to_string(cfg_path).unwrap_or_default();
+    let doc = match text.parse::<toml_edit::DocumentMut>() {
+        Ok(d) => d,
+        Err(_) => return (String::new(), String::new(), None),
+    };
+    let alias = doc
+        .get("default_model")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let model_entry = doc
+        .get("models")
+        .and_then(|x| x.as_table())
+        .and_then(|t| t.get(alias.as_str()))
+        .and_then(|x| x.as_table());
+    let slug = model_entry
+        .and_then(|m| m.get("provider"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let model = model_entry
+        .and_then(|m| m.get("model"))
+        .and_then(|x| x.as_str())
+        .map(|s| s.to_string());
+    let prov = doc
+        .get("providers")
+        .and_then(|x| x.as_table())
+        .and_then(|t| t.get(slug.as_str()))
+        .and_then(|x| x.as_table());
+    let base = prov
+        .and_then(|t| t.get("base_url"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let key = prov
+        .and_then(|t| t.get("api_key"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    (base, key, model)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,6 +425,64 @@ mod tests {
         let a: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&auth).unwrap()).unwrap();
         assert_eq!(a["OPENAI_API_KEY"], "sk-2");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn kimi_write_roundtrip_and_preserves() {
+        let dir = temp_dir();
+        let cfg = dir.join("config.toml");
+        std::fs::write(&cfg, "theme = \"dark\"\n").unwrap();
+        let p = Provider {
+            id: "abc123".into(),
+            tool: "kimi".into(),
+            name: "My Kimi".into(),
+            base_url: "https://prox/v1".into(),
+            key: "sk-kimi".into(),
+            model: Some("kimi-k2".into()),
+            wire_api: None,
+            active: false,
+        };
+        write_kimi_to(&cfg, &p).unwrap();
+
+        // TOML 解析往返:default_model / providers / models 字段正确
+        let text = std::fs::read_to_string(&cfg).unwrap();
+        let doc = text.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(doc["default_model"].as_str(), Some("my-kimi-abc123"));
+        let prov = &doc["providers"]["my-kimi-abc123"];
+        assert_eq!(prov["type"].as_str(), Some("kimi"));
+        assert_eq!(prov["api_key"].as_str(), Some("sk-kimi"));
+        assert_eq!(prov["base_url"].as_str(), Some("https://prox/v1"));
+        let model = &doc["models"]["my-kimi-abc123"];
+        assert_eq!(model["provider"].as_str(), Some("my-kimi-abc123"));
+        assert_eq!(model["model"].as_str(), Some("kimi-k2"));
+        assert_eq!(model["max_context_size"].as_integer(), Some(262144));
+        assert_eq!(doc["theme"].as_str(), Some("dark")); // 其它字段保留
+
+        // import 逆向解析一致
+        let (base, key, m) = read_kimi_active(&cfg);
+        assert_eq!(base, "https://prox/v1");
+        assert_eq!(key, "sk-kimi");
+        assert_eq!(m.as_deref(), Some("kimi-k2"));
+
+        // 空 base_url 兜底官方网关;空 model 兜底 alias
+        let p2 = Provider {
+            base_url: String::new(),
+            model: None,
+            ..p.clone()
+        };
+        write_kimi_to(&cfg, &p2).unwrap();
+        let text = std::fs::read_to_string(&cfg).unwrap();
+        let doc = text.parse::<toml_edit::DocumentMut>().unwrap();
+        assert_eq!(
+            doc["providers"]["my-kimi-abc123"]["base_url"].as_str(),
+            Some("https://api.kimi.com/coding/v1")
+        );
+        assert_eq!(
+            doc["models"]["my-kimi-abc123"]["model"].as_str(),
+            Some("my-kimi-abc123")
+        );
+        assert_eq!(doc["theme"].as_str(), Some("dark")); // 仍然保留
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -28,5 +28,33 @@
       },
       "surface": "#f0f9ff"
     }
+  },
+  "terminal": {
+    "scheme": {
+      "name": "autoflows-genshin-furina",
+      "background": "#383a3b",
+      "foreground": "#dde8ee",
+      "cursorColor": "#1db0f1",
+      "selectionBackground": "#28627d",
+      "black": "#a1a3a4",
+      "red": "#f5857d",
+      "green": "#2bee3b",
+      "yellow": "#eebd2b",
+      "blue": "#7da1f5",
+      "purple": "#2bb1ee",
+      "cyan": "#2bdeee",
+      "white": "#c3d5df",
+      "brightBlack": "#b1b3b4",
+      "brightRed": "#f6968f",
+      "brightGreen": "#48f056",
+      "brightYellow": "#f0c648",
+      "brightBlue": "#8faef6",
+      "brightPurple": "#48bbf0",
+      "brightCyan": "#48e2f0",
+      "brightWhite": "#cadae2"
+    },
+    "backgroundImage": "art.png",
+    "backgroundImageOpacity": 0.15,
+    "backgroundImageAlignment": "bottomRight"
   }
 }

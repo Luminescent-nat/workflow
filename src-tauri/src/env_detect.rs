@@ -246,6 +246,19 @@ pub fn detect_all() -> Vec<ToolStatus> {
         install_target: Some("codex_cli".into()),
     });
 
+    let kimi = version_of("kimi", "--version");
+    list.push(ToolStatus {
+        key: "kimi_cli".into(),
+        name: "Kimi Code CLI".into(),
+        category: "cli".into(),
+        installed: kimi.is_some(),
+        version: kimi,
+        // winget 无官方包,不提供一键安装(仅检测)
+        available_version: None,
+        note: Some("暂无 winget 一键安装包,请按官方文档手动安装".into()),
+        install_target: None,
+    });
+
     let claude_desktop = winget_has("Anthropic.Claude");
     list.push(ToolStatus {
         key: "claude_desktop".into(),

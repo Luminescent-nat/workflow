@@ -6,23 +6,13 @@ import PageHeader from "@/components/PageHeader";
 import Button from "@/components/Button";
 import { ipc } from "@/ipc";
 import { languageOptions, translate, type Language, useI18n } from "@/i18n";
-
-type Msg = { ok: boolean; text: string } | null;
+import Banner, { type Msg } from "@/components/Banner";
 
 const LEVEL_COLOR: Record<string, string> = {
   info: "text-[var(--brand-500)]",
   warn: "text-amber-600",
   error: "text-red-600",
 };
-
-function Banner({ msg }: { msg: Msg }) {
-  if (!msg) return null;
-  return (
-    <div className={clsx("mb-4 rounded-xl border px-4 py-2.5 text-xs animate-fade-in", msg.ok ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-red-200 bg-red-50 text-red-700")}>
-      {msg.text}
-    </div>
-  );
-}
 
 function AppInfoCard() {
   const { t } = useI18n();

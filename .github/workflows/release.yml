@@ -27,20 +27,6 @@ jobs:
         include:
           - name: Windows x64
             os: windows-latest
-            args: ""
-            rust-target: ""
-          - name: Linux x64
-            os: ubuntu-22.04
-            args: ""
-            rust-target: ""
-          - name: macOS Apple Silicon
-            os: macos-latest
-            args: "--target aarch64-apple-darwin"
-            rust-target: aarch64-apple-darwin
-          - name: macOS Intel
-            os: macos-latest
-            args: "--target x86_64-apple-darwin"
-            rust-target: x86_64-apple-darwin
 
     steps:
       - name: Checkout
@@ -55,42 +41,30 @@ jobs:
           cache: npm
 
       - name: Setup Rust
-        if: matrix.rust-target == ''
         uses: dtolnay/rust-toolchain@stable
-
-      - name: Setup Rust target
-        if: matrix.rust-target != ''
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust-target }}
 
       - name: Cache Rust
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
 
-      - name: Install Linux dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf
-
       - name: Install frontend dependencies
         run: npm ci
+
+      - name: Type-check frontend
+        run: npx tsc -b
+
+      - name: Run Rust tests
+        working-directory: src-tauri
+        run: cargo test
 
       - name: Build and upload release assets
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          args: ${{ matrix.args }}
           tagName: ${{ env.RELEASE_TAG }}
           releaseName: "Auto flows ${{ env.RELEASE_TAG }}"
-          releaseBody: "Auto flows v2: SOP 化工作流与 Skills 设计(15 个分类工作流包 + 12 个技能,含步骤门禁与模板契约)、Codex 主题换肤(5 款原神角色主题 + midnight-pro)、Codex 桌面版(ChatGPT)检测与一键安装、四语言界面。Includes Windows, Linux, and macOS installers."
+          releaseBody: "Auto flows v2: SOP 化工作流与 Skills 设计(15 个分类工作流包 + 12 个技能,含步骤门禁与模板契约)、自定义角色包编辑器、会话多来源管理(Claude / Codex / Gemini,支持 ChatGPT 导入)、Codex 主题换肤(5 款原神角色主题 + midnight-pro)、Codex 桌面版(ChatGPT)检测与一键安装、四语言界面。Includes Windows installers (NSIS and MSI)."
           releaseDraft: false
           prerelease: false

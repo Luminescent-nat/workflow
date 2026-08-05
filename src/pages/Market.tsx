@@ -17,17 +17,33 @@ import clsx from "clsx";
 import PageHeader from "@/components/PageHeader";
 import Button from "@/components/Button";
 import Modal from "@/components/Modal";
-import { ipc, type McpServer, type McpTarget } from "@/ipc";
+import { useToast } from "@/components/Toast";
+import { ipc, type McpServer, type McpTarget, type SkillItem, type Tool } from "@/ipc";
 import { categoryLabel } from "@/roleCategories";
-import { useI18n } from "@/i18n";
-
-type Msg = { ok: boolean; text: string } | null;
+import { useI18n, useLocal } from "@/i18n";
+import ToolToggle from "@/components/ToolToggle";
 
 const MCP_TARGETS: { key: McpTarget; labelKey: string; fallback: string }[] = [
   { key: "claude_code", labelKey: "mcp.target.claudeCode", fallback: "Claude Code" },
   { key: "claude_desktop", labelKey: "mcp.target.claudeDesktop", fallback: "Claude Desktop" },
   { key: "codex", labelKey: "mcp.target.codex", fallback: "Codex" },
+  { key: "kimi", labelKey: "mcp.target.kimi", fallback: "Kimi Code" },
 ];
+
+/** Skills 安装目标:三工具循环渲染安装按钮与已安装标记。 */
+const SKILL_TOOLS: { key: Tool; label: string; installed: (s: SkillItem) => boolean }[] = [
+  { key: "claude", label: "Claude", installed: (s) => s.claude_installed },
+  { key: "codex", label: "Codex", installed: (s) => s.codex_installed },
+  { key: "kimi", label: "Kimi", installed: (s) => s.kimi_installed },
+];
+
+const TAB_STORAGE_KEY = "ui.market.tab";
+const SKILLS_CLI_STORAGE_KEY = "ui.market.skillsCli";
+
+function loadSkillsCli(): Tool {
+  const saved = localStorage.getItem(SKILLS_CLI_STORAGE_KEY);
+  return saved === "codex" || saved === "kimi" || saved === "claude" ? saved : "claude";
+}
 
 function useMcpTargetLabel() {
   const { t } = useI18n();
@@ -39,59 +55,74 @@ function useMcpTargetLabel() {
   };
 }
 
-function Banner({ msg }: { msg: Msg }) {
-  if (!msg) return null;
-  return (
-    <div
-      className={clsx(
-        "mb-4 rounded-xl border px-4 py-2.5 text-xs animate-fade-in",
-        msg.ok ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-red-200 bg-red-50 text-red-700",
-      )}
-    >
-      {msg.text}
-    </div>
-  );
-}
-
 function SkillsTab() {
   const { t } = useI18n();
-  const local = (key: string, fallback: string) => {
-    const value = t(key);
-    return value === key ? fallback : value;
-  };
+  const local = useLocal();
+  const toast = useToast();
   const skillName = (s: { id: string; name: string }) => local(`catalog.skill.${s.id}.name`, s.name);
   const skillDescription = (s: { id: string; description: string }) =>
     local(`catalog.skill.${s.id}.description`, s.description);
   const categoryName = (category: string) => categoryLabel(local, category);
   const qc = useQueryClient();
   const { data, isLoading } = useQuery({ queryKey: ["skills"], queryFn: ipc.listSkills });
-  const [msg, setMsg] = useState<Msg>(null);
-  const [currentCli, setCurrentCli] = useState<"claude" | "codex">("claude");
+  const [currentCli, setCurrentCliState] = useState<Tool>(loadSkillsCli);
+
+  const setCurrentCli = (tool: Tool) => {
+    setCurrentCliState(tool);
+    localStorage.setItem(SKILLS_CLI_STORAGE_KEY, tool);
+  };
 
   const invalidate = () => qc.invalidateQueries({ queryKey: ["skills"] });
   const install = useMutation({
-    mutationFn: ({ id, target }: { id: string; target: "claude" | "codex" | "both" }) => ipc.installSkill(id, target),
-    onSuccess: () => { setMsg({ ok: true, text: t("market.skillInstalled") }); invalidate(); },
-    onError: (e) => setMsg({ ok: false, text: String(e) }),
+    mutationFn: ({ id, target }: { id: string; target: Tool }) => ipc.installSkill(id, target),
+    onSuccess: () => { toast.push({ ok: true, text: t("market.skillInstalled") }); invalidate(); },
+    onError: (e) => toast.push({ ok: false, text: String(e) }),
+  });
+  /** 一键装到所有未安装的工具:逐个调用以保证每个目标各自的快照准确;
+   *  中途失败时返回已成功数量,如实提示"部分安装"状态。 */
+  const installAll = useMutation({
+    mutationFn: async ({ id, missing }: { id: string; missing: Tool[] }) => {
+      let doneCount = 0;
+      for (const target of missing) {
+        try {
+          await ipc.installSkill(id, target);
+          doneCount += 1;
+        } catch (e) {
+          return { ok: false as const, doneCount, error: String(e) };
+        }
+      }
+      return { ok: true as const, doneCount };
+    },
+    onSuccess: (r, vars) => {
+      if (r.ok) {
+        toast.push({ ok: true, text: t("market.skillInstalled") });
+      } else {
+        toast.push({
+          ok: false,
+          text: t("market.installAllPartial", { done: r.doneCount, total: vars.missing.length, error: r.error }),
+        });
+      }
+      invalidate();
+    },
+    onError: (e) => { toast.push({ ok: false, text: String(e) }); invalidate(); },
   });
   const remove = useMutation({
-    mutationFn: ({ id, target }: { id: string; target: "claude" | "codex" | "both" }) => ipc.removeSkill(id, target),
+    mutationFn: ({ id, target }: { id: string; target: Tool | "both" }) => ipc.removeSkill(id, target),
     onSuccess: () => invalidate(),
-    onError: (e) => setMsg({ ok: false, text: String(e) }),
+    onError: (e) => toast.push({ ok: false, text: String(e) }),
   });
-  const busy = install.isPending || remove.isPending;
+  const busy = install.isPending || installAll.isPending || remove.isPending;
 
   const skills = data ?? [];
   const categories = Array.from(new Set(skills.map((s) => s.category)));
-  const installedForCli = skills.filter((s) => (currentCli === "claude" ? s.claude_installed : s.codex_installed));
+  const currentTool = SKILL_TOOLS.find((tool) => tool.key === currentCli)!;
+  const installedForCli = skills.filter((s) => currentTool.installed(s));
   const installedCategories = Array.from(new Set(installedForCli.map((s) => s.category)));
 
   if (isLoading) return <div className="text-sm text-[var(--brand-500)]">{t("common.loading")}</div>;
 
   return (
     <div className="space-y-5">
-      <Banner msg={msg} />
-
       <section>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -104,22 +135,7 @@ function SkillsTab() {
             <span className="pill pill-muted">{installedForCli.length}</span>
             <div className="section-divider" />
           </div>
-          <div className="inline-flex rounded-lg border border-[var(--brand-200)] bg-white p-0.5">
-            {(["claude", "codex"] as const).map((cli) => (
-              <button
-                key={cli}
-                onClick={() => setCurrentCli(cli)}
-                className={clsx(
-                  "rounded-md px-3 py-1 text-xs font-semibold transition-all",
-                  currentCli === cli
-                    ? "bg-[var(--accent-600)] text-white shadow-sm"
-                    : "text-[var(--brand-500)] hover:bg-[var(--brand-50)]",
-                )}
-              >
-                {cli === "claude" ? "Claude" : "Codex"}
-              </button>
-            ))}
-          </div>
+          <ToolToggle value={currentCli} onChange={setCurrentCli} />
         </div>
         {installedForCli.length === 0 ? (
           <div className="surface-card flex items-center gap-2 px-4 py-3 text-xs text-[var(--brand-400)]">
@@ -166,38 +182,59 @@ function SkillsTab() {
               <div className="section-divider" />
             </div>
             <div className="surface-card overflow-hidden">
-              {catSkills.map((s) => (
-                <div
-                  key={s.id}
-                  className="flex items-start justify-between gap-3 border-b border-[var(--brand-100)] px-4 py-3 last:border-0 hover:bg-[var(--brand-50)]/60"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="text-sm font-medium text-[var(--brand-900)]">{skillName(s)}</span>
-                      {s.claude_installed && <span className="pill pill-success">Claude</span>}
-                      {s.codex_installed && <span className="pill pill-info">Codex</span>}
+              {catSkills.map((s) => {
+                const missing = SKILL_TOOLS.filter((tool) => !tool.installed(s)).map((tool) => tool.key);
+                return (
+                  <div
+                    key={s.id}
+                    className="flex items-start justify-between gap-3 border-b border-[var(--brand-100)] px-4 py-3 last:border-0 hover:bg-[var(--brand-50)]/60"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-sm font-medium text-[var(--brand-900)]">{skillName(s)}</span>
+                        {SKILL_TOOLS.filter((tool) => tool.installed(s)).map((tool) => (
+                          <span key={tool.key} className={clsx("pill", tool.key === "codex" ? "pill-info" : "pill-success")}>{tool.label}</span>
+                        ))}
+                      </div>
+                      <div className="mt-0.5 text-xs text-[var(--brand-500)]">{skillDescription(s)}</div>
                     </div>
-                    <div className="mt-0.5 text-xs text-[var(--brand-500)]">{skillDescription(s)}</div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      {missing.length >= 2 && (
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => installAll.mutate({ id: s.id, missing })}
+                        >
+                          {installAll.isPending && installAll.variables?.id === s.id ? (
+                            <Loader2 className="animate-spin" size={13} />
+                          ) : (
+                            <Download size={13} />
+                          )}
+                          {t("market.installAll")}
+                        </Button>
+                      )}
+                      {missing.map((toolKey) => (
+                        <Button
+                          key={toolKey}
+                          variant="default"
+                          size="sm"
+                          title={SKILL_TOOLS.find((x) => x.key === toolKey)!.label}
+                          disabled={busy}
+                          onClick={() => install.mutate({ id: s.id, target: toolKey })}
+                        >
+                          <Download size={13} /> {SKILL_TOOLS.find((x) => x.key === toolKey)!.label}
+                        </Button>
+                      ))}
+                      {s.installed && (
+                        <Button variant="ghost" size="sm" disabled={busy} onClick={() => remove.mutate({ id: s.id, target: "both" })}>
+                          <Trash2 size={13} />
+                        </Button>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    {!s.claude_installed && (
-                      <Button variant="default" size="sm" disabled={busy} onClick={() => install.mutate({ id: s.id, target: "claude" })}>
-                        <Download size={13} /> Claude
-                      </Button>
-                    )}
-                    {!s.codex_installed && (
-                      <Button variant="default" size="sm" disabled={busy} onClick={() => install.mutate({ id: s.id, target: "codex" })}>
-                        <Download size={13} /> Codex
-                      </Button>
-                    )}
-                    {s.installed && (
-                      <Button variant="ghost" size="sm" disabled={busy} onClick={() => remove.mutate({ id: s.id, target: "both" })}>
-                        <Trash2 size={13} />
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         );
@@ -283,36 +320,38 @@ function McpForm({
 
 function McpTab() {
   const { t } = useI18n();
-  const local = (key: string, fallback: string) => { const value = t(key); return value === key ? fallback : value; };
+  const local = useLocal();
+  const toast = useToast();
   const mcpDescription = (s: { id: string; description: string }) => local(`catalog.mcp.${s.id}.description`, s.description);
   const targetLabel = useMcpTargetLabel();
   const { data, isLoading } = useQuery({ queryKey: ["mcp"], queryFn: ipc.listMcp });
   const [draft, setDraft] = useState<McpServer | null>(null);
   const [imported, setImported] = useState<{ target: McpTarget; list: McpServer[] } | null>(null);
-  const [msg, setMsg] = useState<Msg>(null);
 
   const apply = useMutation({
     mutationFn: ({ server, targets }: { server: McpServer; targets: McpTarget[] }) => ipc.applyMcp(server, targets),
-    onSuccess: () => { setDraft(null); setMsg({ ok: true, text: t("market.mcpApplied") }); },
-    onError: (e) => setMsg({ ok: false, text: String(e) }),
+    onSuccess: () => { setDraft(null); toast.push({ ok: true, text: t("market.mcpApplied") }); },
+    onError: (e) => toast.push({ ok: false, text: String(e) }),
   });
   const importM = useMutation({
     mutationFn: (t: McpTarget) => ipc.importMcp(t),
-    onSuccess: (list, t) => { setImported({ target: t, list }); setMsg(null); },
-    onError: (e) => setMsg({ ok: false, text: String(e) }),
+    onSuccess: (list, t) => setImported({ target: t, list }),
+    onError: (e) => toast.push({ ok: false, text: String(e) }),
   });
   const removeM = useMutation({
     mutationFn: ({ name, targets }: { name: string; targets: McpTarget[] }) => ipc.removeMcp(name, targets),
-    onSuccess: (_v, vars) => { setMsg({ ok: true, text: t("market.removed") }); importM.mutate(vars.targets[0]); },
-    onError: (e) => setMsg({ ok: false, text: String(e) }),
+    onSuccess: (_v, vars) => {
+      toast.push({ ok: true, text: t("market.removed") });
+      // 仅当展开中的导入面板属于被移除的目标时才刷新它。
+      if (imported && vars.targets.includes(imported.target)) importM.mutate(imported.target);
+    },
+    onError: (e) => toast.push({ ok: false, text: String(e) }),
   });
 
   const catalog = data ?? [];
 
   return (
     <div className="space-y-4">
-      <Banner msg={msg} />
-
       <div className="flex flex-wrap items-center gap-2">
         <Button variant="primary" size="sm" onClick={() => setDraft({ id: "", name: "", description: "", command: "npx", args: [], env: {} })}>
           <Plus size={13} /> {t("market.addMcp")}
@@ -378,15 +417,25 @@ function McpTab() {
 
 export default function Market() {
   const { t } = useI18n();
+  const toast = useToast();
   const qc = useQueryClient();
-  const [tab, setTab] = useState<"skills" | "mcp">("skills");
-  const [url, setUrl] = useState(() => localStorage.getItem("catalogUrl") ?? "");
-  const [msg, setMsg] = useState<Msg>(null);
+  const [tab, setTabState] = useState<"skills" | "mcp">(() =>
+    localStorage.getItem(TAB_STORAGE_KEY) === "mcp" ? "mcp" : "skills",
+  );
+
+  const setTab = (next: "skills" | "mcp") => {
+    setTabState(next);
+    localStorage.setItem(TAB_STORAGE_KEY, next);
+  };
 
   const refresh = useMutation({
-    mutationFn: () => { localStorage.setItem("catalogUrl", url); return ipc.refreshCatalog(url); },
-    onSuccess: (text) => { setMsg({ ok: true, text }); qc.invalidateQueries({ queryKey: ["skills"] }); qc.invalidateQueries({ queryKey: ["mcp"] }); },
-    onError: (e) => setMsg({ ok: false, text: String(e) }),
+    mutationFn: () => ipc.refreshCatalog(localStorage.getItem("catalogUrl") ?? ""),
+    onSuccess: (text) => {
+      toast.push({ ok: true, text });
+      qc.invalidateQueries({ queryKey: ["skills"] });
+      qc.invalidateQueries({ queryKey: ["mcp"] });
+    },
+    onError: (e) => toast.push({ ok: false, text: String(e) }),
   });
 
   return (
@@ -395,13 +444,10 @@ export default function Market() {
         title={t("market.title")}
         description={t("market.description")}
         actions={
-          <div className="flex items-center gap-2">
-            <input className="form-input w-48 text-xs" placeholder={t("market.catalogPlaceholder")} value={url} onChange={(e) => setUrl(e.target.value)} />
-            <Button variant="default" size="sm" disabled={refresh.isPending} onClick={() => refresh.mutate()}>
-              <RefreshCw size={13} className={refresh.isPending ? "animate-spin" : ""} />
-              {t("market.refreshOnline")}
-            </Button>
-          </div>
+          <Button variant="default" size="sm" disabled={refresh.isPending} onClick={() => refresh.mutate()}>
+            <RefreshCw size={13} className={refresh.isPending ? "animate-spin" : ""} />
+            {t("market.refreshOnline")}
+          </Button>
         }
       />
       <div className="px-6 py-5">
@@ -425,7 +471,6 @@ export default function Market() {
             </button>
           ))}
         </div>
-        <Banner msg={msg} />
         {tab === "skills" ? <SkillsTab /> : <McpTab />}
       </div>
     </>

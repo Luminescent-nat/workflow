@@ -653,9 +653,173 @@ def write_theme(theme_id: str, vars_map: dict):
     print(f"Updated {theme_id}")
 
 
+# ---------------------------------------------------------------------------
+# Terminal scheme generation (Windows Terminal / iTerm2 profiles)
+# ---------------------------------------------------------------------------
+
+import colorsys
+
+# Canonical ANSI hues; saturation/lightness are derived from the theme accent.
+ANSI_HUES = {
+    "red": 4 / 360,
+    "green": 125 / 360,
+    "yellow": 45 / 360,
+    "blue": 222 / 360,
+    "purple": 282 / 360,
+    "cyan": 185 / 360,
+}
+
+
+def _srgb_to_linear(channel: float) -> float:
+    c = channel / 255.0
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def relative_luminance(hex_color: str) -> float:
+    r, g, b = hex_to_rgb(hex_color)
+    return 0.2126 * _srgb_to_linear(r) + 0.7152 * _srgb_to_linear(g) + 0.0722 * _srgb_to_linear(b)
+
+
+def contrast_ratio(c1: str, c2: str) -> float:
+    l1, l2 = relative_luminance(c1), relative_luminance(c2)
+    hi, lo = max(l1, l2), min(l1, l2)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _to_hls(hex_color: str) -> tuple:
+    r, g, b = hex_to_rgb(hex_color)
+    return colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0)
+
+
+def _from_hls(h: float, l: float, s: float) -> str:
+    r, g, b = colorsys.hls_to_rgb(h % 1.0, min(1.0, max(0.0, l)), min(1.0, max(0.0, s)))
+    return f"#{int(round(r * 255)):02x}{int(round(g * 255)):02x}{int(round(b * 255)):02x}"
+
+
+def mix(c1: str, c2: str, amount: float) -> str:
+    """amount=0 -> c1, amount=1 -> c2 (per-channel)."""
+    r1, g1, b1 = hex_to_rgb(c1)
+    r2, g2, b2 = hex_to_rgb(c2)
+    return f"#{int(r1 + (r2 - r1) * amount):02x}{int(g1 + (g2 - g1) * amount):02x}{int(b1 + (b2 - b1) * amount):02x}"
+
+
+def _ensure_contrast(color: str, background: str, minimum: float) -> str:
+    """Lighten (backgrounds are dark) until the contrast requirement holds."""
+    h, l, s = _to_hls(color)
+    for _ in range(60):
+        if contrast_ratio(_from_hls(h, l, s), background) >= minimum:
+            break
+        l += (1.0 - l) * 0.08 + 0.005
+    return _from_hls(h, l, s)
+
+
+def derive_terminal_scheme(theme_id: str, preview: dict) -> dict:
+    accent = preview["accent"]
+    surface = preview["surface"]
+    ink = preview["ink"]
+
+    # Background: darken the theme surface until its luminance is < 0.2.
+    # We target < 0.05 so the contrast requirements pass with headroom.
+    background = surface
+    for _ in range(60):
+        if relative_luminance(background) < 0.05:
+            break
+        background = darken(background, 0.12)
+
+    # Foreground: ink hue pushed to a light tone, guaranteed >= 7:1 on bg.
+    ih, il, is_ = _to_hls(ink)
+    foreground = _ensure_contrast(_from_hls(ih, 0.9, min(is_, 0.35)), background, 7.0)
+
+    ah, al, as_ = _to_hls(accent)
+    sat = min(0.85, max(0.45, as_))
+    base_lightness = min(0.72, max(0.55, al))
+
+    def ansi(name: str) -> str:
+        return _ensure_contrast(_from_hls(ANSI_HUES[name], base_lightness, sat), background, 4.5)
+
+    red, green, yellow = ansi("red"), ansi("green"), ansi("yellow")
+    blue, cyan = ansi("blue"), ansi("cyan")
+    purple = _ensure_contrast(_from_hls(ah, base_lightness, sat), background, 4.5)
+    cursor = _ensure_contrast(accent, background, 4.5)
+
+    black = _ensure_contrast(mix(background, "#ffffff", 0.18), background, 4.5)
+    white = _ensure_contrast(_from_hls(ih, 0.82, min(is_, 0.3)), background, 4.5)
+
+    return {
+        "name": f"autoflows-{theme_id}",
+        "background": background,
+        "foreground": foreground,
+        "cursorColor": cursor,
+        "selectionBackground": mix(accent, background, 0.62),
+        "black": black,
+        "red": red,
+        "green": green,
+        "yellow": yellow,
+        "blue": blue,
+        "purple": purple,
+        "cyan": cyan,
+        "white": white,
+        "brightBlack": lighten(black, 0.18),
+        "brightRed": lighten(red, 0.14),
+        "brightGreen": lighten(green, 0.14),
+        "brightYellow": lighten(yellow, 0.14),
+        "brightBlue": lighten(blue, 0.14),
+        "brightPurple": lighten(purple, 0.14),
+        "brightCyan": lighten(cyan, 0.14),
+        "brightWhite": lighten(white, 0.12),
+    }
+
+
+def write_terminal_section(theme_id: str) -> None:
+    theme_dir = ROOT / theme_id
+    manifest_path = theme_dir / "theme.json"
+    with open(manifest_path, "r", encoding="utf-8") as f:
+        manifest = json.load(f)
+
+    preview = manifest.get("preview")
+    if not preview:
+        raise SystemExit(f"{theme_id}: missing preview palette, cannot derive terminal scheme")
+
+    scheme = derive_terminal_scheme(theme_id, preview)
+
+    # Contrast validation (WCAG relative luminance).
+    bg = scheme["background"]
+    fg_ratio = contrast_ratio(scheme["foreground"], bg)
+    if fg_ratio < 7.0:
+        raise SystemExit(f"{theme_id}: foreground/background contrast {fg_ratio:.2f} < 7.0")
+    ansi_names = ["black", "red", "green", "yellow", "blue", "purple", "cyan", "white"]
+    ratios = {n: contrast_ratio(scheme[n], bg) for n in ansi_names}
+    worst = min(ratios, key=ratios.get)
+    if ratios[worst] < 4.5:
+        raise SystemExit(f"{theme_id}: ANSI '{worst}' contrast {ratios[worst]:.2f} < 4.5")
+
+    terminal = {"scheme": scheme}
+    if (theme_dir / "art.png").exists():
+        terminal["backgroundImage"] = "art.png"
+        terminal["backgroundImageOpacity"] = 0.15
+        terminal["backgroundImageAlignment"] = "bottomRight"
+
+    manifest["terminal"] = terminal
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+
+    print(f"{theme_id}: fg/bg={fg_ratio:.2f} min-ansi={ratios[worst]:.2f}({worst}) bg={bg}")
+
+
+def all_theme_ids() -> list:
+    ids = []
+    for entry in sorted(ROOT.iterdir()):
+        if entry.is_dir() and (entry / "theme.json").exists():
+            ids.append(entry.name)
+    return ids
+
+
 def main():
     for theme_id, vars_map in THEME_VARS.items():
         write_theme(theme_id, vars_map)
+    for theme_id in all_theme_ids():
+        write_terminal_section(theme_id)
 
 
 if __name__ == "__main__":

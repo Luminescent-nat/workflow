@@ -28,5 +28,33 @@
       },
       "surface": "#fef2f2"
     }
+  },
+  "terminal": {
+    "scheme": {
+      "name": "autoflows-genshin-hutao",
+      "background": "#3b3838",
+      "foreground": "#eedddd",
+      "cursorColor": "#ec8686",
+      "selectionBackground": "#783131",
+      "black": "#a4a1a1",
+      "red": "#eb8d86",
+      "green": "#39df47",
+      "yellow": "#dfb639",
+      "blue": "#86a4eb",
+      "purple": "#eb8686",
+      "cyan": "#39d1df",
+      "white": "#dfc3c3",
+      "brightBlack": "#b4b1b1",
+      "brightRed": "#ed9c96",
+      "brightGreen": "#54e360",
+      "brightYellow": "#e3c054",
+      "brightBlue": "#96b0ed",
+      "brightPurple": "#ed9696",
+      "brightCyan": "#54d7e3",
+      "brightWhite": "#e2caca"
+    },
+    "backgroundImage": "art.png",
+    "backgroundImageOpacity": 0.15,
+    "backgroundImageAlignment": "bottomRight"
   }
 }

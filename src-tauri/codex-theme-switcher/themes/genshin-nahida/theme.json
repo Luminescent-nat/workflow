@@ -28,5 +28,33 @@
       },
       "surface": "#f0fdf4"
     }
+  },
+  "terminal": {
+    "scheme": {
+      "name": "autoflows-genshin-nahida",
+      "background": "#383b39",
+      "foreground": "#ddeee4",
+      "cursorColor": "#22c55e",
+      "selectionBackground": "#2f6f47",
+      "black": "#a1a4a2",
+      "red": "#ea8e87",
+      "green": "#3bdd49",
+      "yellow": "#ddb53b",
+      "blue": "#87a5ea",
+      "purple": "#3bdd77",
+      "cyan": "#3bd0dd",
+      "white": "#c3dfce",
+      "brightBlack": "#b1b4b2",
+      "brightRed": "#ec9d97",
+      "brightGreen": "#56e162",
+      "brightYellow": "#e1bf56",
+      "brightBlue": "#97b1ec",
+      "brightPurple": "#56e18a",
+      "brightCyan": "#56d6e1",
+      "brightWhite": "#cae2d3"
+    },
+    "backgroundImage": "art.png",
+    "backgroundImageOpacity": 0.15,
+    "backgroundImageAlignment": "bottomRight"
   }
 }

@@ -32,6 +32,9 @@ fn snapshots_root(data_dir: &Path) -> PathBuf {
     data_dir.join("snapshots")
 }
 
+/// 保留策略:每个 scope 最多保留的最新快照数。
+const KEEP_PER_SCOPE: usize = 20;
+
 /// scope 可能含 ':' '/'(如 provider:claude、ws:<path>),需净化为合法目录名(Windows)。
 fn scope_path(data_dir: &Path, scope: &str) -> PathBuf {
     let safe: String = scope
@@ -110,7 +113,35 @@ pub fn create(
     };
     let bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
     fs::write(dir.join("manifest.json"), bytes).map_err(|e| e.to_string())?;
+    prune(data_dir, scope, &dir);
     Ok(manifest)
+}
+
+/// 保留策略:每个 scope 只保留最新 KEEP_PER_SCOPE 个快照(按目录 mtime,新→旧),
+/// 更旧的整个删除。protected 指向刚创建的快照目录,永不删除;
+/// 删除失败仅告警不阻塞。
+fn prune(data_dir: &Path, scope: &str, protected: &Path) {
+    let dir = scope_path(data_dir, scope);
+    let mut items: Vec<(PathBuf, std::time::SystemTime)> = Vec::new();
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if !p.is_dir() || p == protected {
+                continue;
+            }
+            let mtime = p
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            items.push((p, mtime));
+        }
+    }
+    items.sort_by(|a, b| b.1.cmp(&a.1));
+    for (p, _) in items.into_iter().skip(KEEP_PER_SCOPE - 1) {
+        if let Err(e) = fs::remove_dir_all(&p) {
+            eprintln!("[snapshots] 清理旧快照失败 {}: {}", p.display(), e);
+        }
+    }
 }
 
 /// 列出某 scope 下的快照(新→旧)。
@@ -205,6 +236,24 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "original");
         assert!(!list(&data, "provider:claude").is_empty());
         assert!(!list_all(&data).is_empty());
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn prune_keeps_only_latest_20_per_scope() {
+        let data = std::env::temp_dir().join(format!("adc-snap-prune-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&data).unwrap();
+
+        for _ in 0..25 {
+            create(&data, "role", "auto", None, "t", &[]).unwrap();
+        }
+        let count = fs::read_dir(scope_path(&data, "role")).unwrap().count();
+        assert!(count <= KEEP_PER_SCOPE, "超过保留上限: {}", count);
+        assert_eq!(list(&data, "role").len(), count);
+
+        // 其它 scope 不受影响
+        create(&data, "mcp", "auto", None, "t", &[]).unwrap();
+        assert_eq!(fs::read_dir(scope_path(&data, "mcp")).unwrap().count(), 1);
         std::fs::remove_dir_all(&data).ok();
     }
 }

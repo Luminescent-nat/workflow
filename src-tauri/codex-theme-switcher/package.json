@@ -8,8 +8,8 @@
     "codex-theme": "dist/cli.js"
   },
   "scripts": {
-    "build": "npx tsc",
-    "dev": "npx tsc --watch",
+    "build": "node node_modules/typescript/bin/tsc",
+    "dev": "node node_modules/typescript/bin/tsc --watch",
     "start": "node dist/cli.js",
     "apply": "node dist/cli.js apply",
     "remove": "node dist/cli.js remove",

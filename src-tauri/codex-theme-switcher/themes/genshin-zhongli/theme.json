@@ -28,5 +28,33 @@
       },
       "surface": "#fffbeb"
     }
+  },
+  "terminal": {
+    "scheme": {
+      "name": "autoflows-genshin-zhongli",
+      "background": "#3b3a37",
+      "foreground": "#eee3dd",
+      "cursorColor": "#f99017",
+      "selectionBackground": "#775124",
+      "black": "#a4a3a1",
+      "red": "#f5857d",
+      "green": "#2bee3b",
+      "yellow": "#eebd2b",
+      "blue": "#8aaaf6",
+      "purple": "#ee932b",
+      "cyan": "#2bdeee",
+      "white": "#dfcdc3",
+      "brightBlack": "#b4b3b1",
+      "brightRed": "#f6968f",
+      "brightGreen": "#48f056",
+      "brightYellow": "#f0c648",
+      "brightBlue": "#9ab5f7",
+      "brightPurple": "#f0a248",
+      "brightCyan": "#48e2f0",
+      "brightWhite": "#e2d3ca"
+    },
+    "backgroundImage": "art.png",
+    "backgroundImageOpacity": 0.15,
+    "backgroundImageAlignment": "bottomRight"
   }
 }

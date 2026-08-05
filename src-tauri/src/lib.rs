@@ -15,11 +15,12 @@ mod store;
 mod util;
 mod workspaces;
 
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use tauri::Manager;
 
-use conversations::SessionInfo;
+use conversations::{ConversationSourceInfo, SessionInfo};
 use logs::LogEntry;
 use market::{McpServer, SkillItem};
 use providers::Provider;
@@ -53,6 +54,64 @@ fn read_logs(state: tauri::State<AppState>, limit: Option<usize>) -> Vec<LogEntr
         Ok(buf) => buf.recent(limit.unwrap_or(500)),
         Err(_) => Vec::new(),
     }
+}
+
+// ---- 路径安全校验 ----
+
+fn workspaces_of(state: &AppState) -> Vec<Workspace> {
+    state
+        .config
+        .lock()
+        .map(|c| c.workspaces.clone())
+        .unwrap_or_default()
+}
+
+/// ws:<dir> 作用域必须位于某个已注册工作区的 <project>/.aiconsole/ 之下,防止任意目录写入。
+/// "global" / "codex-global" / "kimi-global" 直接放行。
+fn validate_ws_scope(scope: &str, workspaces: &[Workspace]) -> Result<(), String> {
+    if scope == "global" || scope == "codex-global" || scope == "kimi-global" {
+        return Ok(());
+    }
+    let Some(raw) = scope.strip_prefix("ws:") else {
+        return Err(format!("未知范围: {}", scope));
+    };
+    let target =
+        std::fs::canonicalize(raw).map_err(|e| format!("无法解析范围路径 {}: {}", raw, e))?;
+    for ws in workspaces {
+        let root = PathBuf::from(&ws.project_path).join(".aiconsole");
+        if let Ok(root) = std::fs::canonicalize(&root) {
+            if target.starts_with(&root) {
+                return Ok(());
+            }
+        }
+    }
+    Err(format!(
+        "范围路径不在任何已注册工作区的 .aiconsole 之下: {}",
+        raw
+    ))
+}
+
+/// 会话文件路径白名单:各来源的 session_scope(新增来源自动纳入)、
+/// 已注册工作区的 <project>/.aiconsole/、<data_dir>/imports。
+fn validate_session_path(path: &str, data_dir: &Path, workspaces: &[Workspace]) -> Result<(), String> {
+    let target = std::fs::canonicalize(path)
+        .map_err(|e| format!("会话文件不存在或无法访问 {}: {}", path, e))?;
+    let mut roots: Vec<PathBuf> = conversations::sources()
+        .iter()
+        .map(|s| s.session_scope(data_dir))
+        .collect();
+    roots.push(data_dir.join("imports"));
+    for ws in workspaces {
+        roots.push(PathBuf::from(&ws.project_path).join(".aiconsole"));
+    }
+    for root in &roots {
+        if let Ok(root) = std::fs::canonicalize(root) {
+            if target.starts_with(&root) {
+                return Ok(());
+            }
+        }
+    }
+    Err(format!("会话路径不在允许的目录内: {}", path))
 }
 
 // ---- 功能1/2/3 环境 ----
@@ -237,14 +296,20 @@ async fn refresh_catalog(state: tauri::State<'_, AppState>, url: String) -> Resu
 
 // ---- 功能6 角色工作流 ----
 
-#[tauri::command]
-fn list_roles() -> roles::RolesView {
-    roles::view()
+/// 组装角色包来源目录:内置 dev 路径、打包资源目录(取不到则跳过)、用户目录。
+fn role_dirs(app: &tauri::AppHandle, data_dir: &Path) -> Vec<roles::PackSource> {
+    roles::pack_sources(app.path().resource_dir().ok(), data_dir)
 }
 
 #[tauri::command]
-fn apply_role(state: tauri::State<AppState>, id: String, scope: String) -> Result<(), String> {
-    let r = roles::apply(&state.data_dir, &id, &scope);
+fn list_roles(app: tauri::AppHandle, state: tauri::State<AppState>) -> roles::RolesView {
+    roles::view(&role_dirs(&app, &state.data_dir))
+}
+
+#[tauri::command]
+fn apply_role(app: tauri::AppHandle, state: tauri::State<AppState>, id: String, scope: String) -> Result<(), String> {
+    let r = validate_ws_scope(&scope, &workspaces_of(&state))
+        .and_then(|_| roles::apply(&role_dirs(&app, &state.data_dir), &state.data_dir, &id, &scope));
     state.log(
         if r.is_ok() { "info" } else { "error" },
         "roles",
@@ -254,9 +319,32 @@ fn apply_role(state: tauri::State<AppState>, id: String, scope: String) -> Resul
 }
 
 #[tauri::command]
-fn remove_role(state: tauri::State<AppState>, id: String, scope: String) -> Result<(), String> {
-    let r = roles::remove(&state.data_dir, &id, &scope);
+fn remove_role(app: tauri::AppHandle, state: tauri::State<AppState>, id: String, scope: String) -> Result<(), String> {
+    let r = validate_ws_scope(&scope, &workspaces_of(&state))
+        .and_then(|_| roles::remove(&role_dirs(&app, &state.data_dir), &state.data_dir, &id, &scope));
     state.log("info", "roles", format!("移除角色包 {} ({})", id, scope));
+    r
+}
+
+#[tauri::command]
+fn save_user_role(state: tauri::State<AppState>, pack: roles::RolePack) -> Result<(), String> {
+    let r = roles::save_user(&state.data_dir, &pack);
+    state.log(
+        if r.is_ok() { "info" } else { "error" },
+        "roles",
+        format!("保存自定义角色包 {}", pack.id),
+    );
+    r
+}
+
+#[tauri::command]
+fn delete_user_role(state: tauri::State<AppState>, id: String) -> Result<(), String> {
+    let r = roles::delete_user(&state.data_dir, &id);
+    state.log(
+        if r.is_ok() { "info" } else { "error" },
+        "roles",
+        format!("删除自定义角色包 {}", id),
+    );
     r
 }
 
@@ -293,7 +381,7 @@ fn delete_workspace(state: tauri::State<AppState>, id: String) -> Result<(), Str
 }
 
 #[tauri::command]
-async fn materialize_workspace(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+async fn materialize_workspace(app: tauri::AppHandle, state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
     let (ws, provs) = {
         let cfg = state.config.lock().map_err(|_| "配置锁定失败".to_string())?;
         let ws = cfg
@@ -306,8 +394,9 @@ async fn materialize_workspace(state: tauri::State<'_, AppState>, id: String) ->
     };
     let data_dir = state.data_dir.clone();
     let ws_for_task = ws.clone();
+    let resource_dir = app.path().resource_dir().ok();
     let r = tauri::async_runtime::spawn_blocking(move || {
-        workspaces::materialize(&data_dir, &ws_for_task, &provs)
+        workspaces::materialize(&data_dir, &ws_for_task, &provs, resource_dir)
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -321,6 +410,7 @@ async fn materialize_workspace(state: tauri::State<'_, AppState>, id: String) ->
 
 #[tauri::command]
 async fn launch_workspace(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     id: String,
     tool: String,
@@ -338,8 +428,9 @@ async fn launch_workspace(
     let data_dir = state.data_dir.clone();
     let ws_for_task = ws.clone();
     let tool_for_task = tool.clone();
+    let resource_dir = app.path().resource_dir().ok();
     let r = tauri::async_runtime::spawn_blocking(move || {
-        workspaces::materialize(&data_dir, &ws_for_task, &provs)?;
+        workspaces::materialize(&data_dir, &ws_for_task, &provs, resource_dir)?;
         workspaces::launch(&ws_for_task, &tool_for_task)
     })
     .await
@@ -355,8 +446,17 @@ async fn launch_workspace(
 // ---- 功能9 会话 ----
 
 #[tauri::command]
-fn list_sessions(tool: String, config_dir: Option<String>) -> Vec<SessionInfo> {
-    conversations::list_sessions(&tool, config_dir.as_deref())
+fn list_conversation_sources() -> Vec<ConversationSourceInfo> {
+    conversations::source_infos()
+}
+
+#[tauri::command]
+fn list_sessions(
+    state: tauri::State<AppState>,
+    tool: String,
+    config_dir: Option<String>,
+) -> Result<Vec<SessionInfo>, String> {
+    conversations::list_sessions(&tool, config_dir.as_deref(), &state.data_dir)
 }
 
 #[tauri::command]
@@ -367,13 +467,15 @@ fn export_session(
     include_thinking: bool,
     out_dir: Option<String>,
 ) -> Result<String, String> {
-    let r = conversations::export_to_file(
-        &state.data_dir,
-        &tool,
-        &path,
-        include_thinking,
-        out_dir.as_deref(),
-    );
+    let r = validate_session_path(&path, &state.data_dir, &workspaces_of(&state)).and_then(|_| {
+        conversations::export_to_file(
+            &state.data_dir,
+            &tool,
+            &path,
+            include_thinking,
+            out_dir.as_deref(),
+        )
+    });
     state.log(
         "info",
         "conversations",
@@ -384,11 +486,14 @@ fn export_session(
 
 #[tauri::command]
 fn preview_session(
+    state: tauri::State<AppState>,
     tool: String,
     path: String,
     include_thinking: bool,
-) -> Result<String, String> {
-    conversations::preview_session(&tool, &path, include_thinking)
+    offset: Option<usize>,
+) -> Result<conversations::PreviewChunk, String> {
+    validate_session_path(&path, &state.data_dir, &workspaces_of(&state))?;
+    conversations::preview_session(&tool, &path, include_thinking, offset.unwrap_or(0))
 }
 
 /// 弹原生文件夹选择器,返回所选目录(取消返回 None)。default_dir 作为初始目录。
@@ -413,10 +518,94 @@ fn pick_directory(app: tauri::AppHandle, default_dir: Option<String>) -> Option<
     builder.blocking_pick_folder().map(|p| p.to_string())
 }
 
-/// 测试供应商连接:对 base_url 做一次最小请求,诊断证书/DNS/网络/认证层问题。
+/// 模型列表端点:base 已含 /v1 时直接拼 /models,否则补 /v1。
+fn models_endpoint(base: &str) -> String {
+    let b = base.trim().trim_end_matches('/');
+    if b.ends_with("/v1") {
+        format!("{}/models", b)
+    } else {
+        format!("{}/v1/models", b)
+    }
+}
+
+/// 对话探针端点(模型列表 404 时的兜底认证路径):claude 为 /messages,其余为 /chat/completions。
+fn chat_probe_endpoint(base: &str, tool: &str) -> String {
+    let b = base.trim().trim_end_matches('/');
+    let v1 = if b.ends_with("/v1") {
+        b.to_string()
+    } else {
+        format!("{}/v1", b)
+    };
+    if tool == "claude" {
+        format!("{}/messages", v1)
+    } else {
+        format!("{}/chat/completions", v1)
+    }
+}
+
+/// 404 兜底:用 max_tokens=1 的最小对话请求验证 Key 与模型(消耗极低)。
+async fn chat_probe(
+    client: &reqwest::Client,
+    tool: &str,
+    base_url: &str,
+    key: &str,
+    model: &str,
+) -> Result<String, String> {
+    let url = chat_probe_endpoint(base_url, tool);
+    let body = serde_json::json!({
+        "model": model,
+        "max_tokens": 1,
+        "messages": [{"role": "user", "content": "hi"}],
+    });
+    let req = client
+        .post(&url)
+        .header("content-type", "application/json")
+        .body(body.to_string());
+    let req = if tool == "claude" {
+        req.header("x-api-key", key)
+            .header("anthropic-version", "2023-06-01")
+    } else {
+        req.bearer_auth(key)
+    };
+    match req.send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            if (200..300).contains(&status) {
+                Ok(format!(
+                    "认证成功:API Key 有效,模型 {} 可用(经对话探针验证)。",
+                    model
+                ))
+            } else if status == 401 || status == 403 {
+                Err(format!(
+                    "认证失败(HTTP {}):API Key 无效、过期或权限不足。",
+                    status
+                ))
+            } else if status == 404 {
+                Ok(format!(
+                    "网关可达,但模型 {} 不存在或未开通(HTTP 404),请检查模型名。",
+                    model
+                ))
+            } else {
+                Ok(format!(
+                    "网关可达,对话探针返回 HTTP {};请检查网关与模型配置。",
+                    status
+                ))
+            }
+        }
+        Err(e) => Err(format!("对话探针请求失败: {}", e)),
+    }
+}
+
+/// 测试供应商连接:提供 API Key 时调用模型列表端点做真实认证(并核对指定模型是否在列表中);
+/// 模型列表 404 且填写了模型时,退化为最小对话请求探针;未提供 Key 时只做纯网络连通性检查并明确说明。
 /// 返回人类可读的诊断结论。
 #[tauri::command]
-async fn test_provider(base_url: String) -> Result<String, String> {
+async fn test_provider(
+    tool: String,
+    base_url: String,
+    key: String,
+    model: Option<String>,
+) -> Result<String, String> {
     let url = base_url.trim().trim_end_matches('/').to_string();
     if url.is_empty() {
         return Err("Base URL 为空".to_string());
@@ -425,11 +614,88 @@ async fn test_provider(base_url: String) -> Result<String, String> {
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .map_err(|e| e.to_string())?;
-    match client.get(&url).send().await {
-        Ok(resp) => Ok(format!(
-            "连接正常(HTTP {})。网关可达,TLS 握手成功。",
-            resp.status().as_u16()
-        )),
+
+    let key = key.trim().to_string();
+    let models_ep = models_endpoint(&url);
+
+    let result = if key.is_empty() {
+        client.get(&url).send().await
+    } else {
+        let req = client.get(&models_ep);
+        let req = match tool.as_str() {
+            "claude" => req
+                .header("x-api-key", &key)
+                .header("anthropic-version", "2023-06-01"),
+            _ => req.bearer_auth(&key),
+        };
+        req.send().await
+    };
+
+    match result {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            if key.is_empty() {
+                Ok(format!(
+                    "网络可达(HTTP {})。未提供 API Key,仅测试了连通性,未做认证。",
+                    status
+                ))
+            } else if status == 401 || status == 403 {
+                Err(format!(
+                    "认证失败(HTTP {}):API Key 无效、过期或权限不足。",
+                    status
+                ))
+            } else if !(200..300).contains(&status) {
+                if status == 404 {
+                    // 网关不支持模型列表:填写了模型则用最小对话请求做认证探针。
+                    let want = model
+                        .map(|m| m.trim().to_string())
+                        .filter(|m| !m.is_empty());
+                    match want {
+                        Some(m) => chat_probe(&client, &tool, &url, &key, &m).await,
+                        None => Ok("网关可达,但模型列表端点不存在(HTTP 404);请填写模型后重试,可用对话请求验证 Key。"
+                            .to_string()),
+                    }
+                } else {
+                    Ok(format!(
+                        "网关可达,但返回 HTTP {};请检查网关配置。",
+                        status
+                    ))
+                }
+            } else {
+                // 2xx:Key 有效;若指定了模型,尝试在模型列表中核对。
+                let want = model
+                    .map(|m| m.trim().to_string())
+                    .filter(|m| !m.is_empty());
+                match (
+                    want,
+                    resp.text()
+                        .await
+                        .ok()
+                        .and_then(|body| serde_json::from_str::<serde_json::Value>(&body).ok()),
+                ) {
+                    (Some(w), Some(v)) => {
+                        let found = v
+                            .get("data")
+                            .and_then(|d| d.as_array())
+                            .map(|arr| {
+                                arr.iter().any(|m| {
+                                    m.get("id").and_then(|i| i.as_str()) == Some(w.as_str())
+                                })
+                            })
+                            .unwrap_or(false);
+                        if found {
+                            Ok(format!("认证成功:API Key 有效,模型 {} 可用。", w))
+                        } else {
+                            Ok(format!(
+                                "认证成功:API Key 有效;但模型列表中未找到 {},请检查模型名。",
+                                w
+                            ))
+                        }
+                    }
+                    _ => Ok("认证成功:API Key 有效。".to_string()),
+                }
+            }
+        }
         Err(e) => {
             let s = e.to_string();
             let hint = if s.contains("certificate") || s.contains("tls") || s.contains("ssl") {
@@ -450,9 +716,45 @@ async fn test_provider(base_url: String) -> Result<String, String> {
 
 #[tauri::command]
 fn delete_session(state: tauri::State<AppState>, path: String) -> Result<(), String> {
-    let r = conversations::delete_session(&state.data_dir, &path);
+    let r = validate_session_path(&path, &state.data_dir, &workspaces_of(&state))
+        .and_then(|_| conversations::delete_session(&state.data_dir, &path));
     state.log("info", "conversations", format!("删除会话 {}", path));
     r
+}
+
+/// 导入 ChatGPT 官方数据导出(conversations.json)为 Markdown 会话,返回导入条数。
+#[tauri::command]
+fn import_chatgpt(state: tauri::State<AppState>, path: String) -> Result<usize, String> {
+    let r = conversations::import_chatgpt(&state.data_dir, &path);
+    state.log(
+        if r.is_ok() { "info" } else { "error" },
+        "conversations",
+        format!("导入 ChatGPT 会话 {} -> {:?}", path, r),
+    );
+    r
+}
+
+/// 通用文件选择器(filters 为扩展名列表,如 ["json"];取消返回 None)。
+#[tauri::command]
+fn pick_file(app: tauri::AppHandle, filters: Option<Vec<String>>) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let mut builder = app.dialog().file();
+    if let Some(exts) = filters.filter(|f| !f.is_empty()) {
+        let name = format!("*.{}", exts.join(", *."));
+        let ext_refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+        builder = builder.add_filter(name, &ext_refs);
+    }
+    builder.blocking_pick_file().map(|p| p.to_string())
+}
+
+/// 路径拼接(前端不再手拼路径分隔符)。
+#[tauri::command]
+fn join_path(parts: Vec<String>) -> String {
+    let mut p = PathBuf::new();
+    for part in parts {
+        p.push(part);
+    }
+    p.to_string_lossy().to_string()
 }
 
 // ---- 功能10 快照 / 还原 ----
@@ -498,7 +800,10 @@ pub fn run() {
             log_buffer.push("info", "app", "应用启动");
 
             let config_path = data_dir.join("config.json");
-            let config = store::load(&config_path);
+            let (config, config_warn) = store::load(&config_path);
+            if let Some(w) = config_warn {
+                log_buffer.push("warn", "store", w);
+            }
 
             app.manage(AppState {
                 data_dir,
@@ -531,21 +836,143 @@ pub fn run() {
             list_roles,
             apply_role,
             remove_role,
+            save_user_role,
+            delete_user_role,
             list_workspaces,
             upsert_workspace,
             delete_workspace,
             materialize_workspace,
             launch_workspace,
+            list_conversation_sources,
             list_sessions,
             export_session,
             preview_session,
             delete_session,
+            import_chatgpt,
             pick_export_dir,
             pick_directory,
+            pick_file,
+            join_path,
             test_provider,
             list_all_snapshots,
             restore_snapshot
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("adc-lib-{}-{}", tag, uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn ws_scope_must_stay_under_registered_aiconsole() {
+        let root = temp_root("ws");
+        let proj = root.join("proj");
+        let home = proj.join(".aiconsole").join("claude-home");
+        std::fs::create_dir_all(&home).unwrap();
+        let ws = Workspace {
+            project_path: proj.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+
+        // global / codex-global / kimi-global 直接放行
+        assert!(validate_ws_scope("global", &[]).is_ok());
+        assert!(validate_ws_scope("codex-global", &[]).is_ok());
+        assert!(validate_ws_scope("kimi-global", &[]).is_ok());
+        // 已注册工作区的 .aiconsole 之下放行
+        let scope = format!("ws:{}", home.to_string_lossy());
+        assert!(validate_ws_scope(&scope, std::slice::from_ref(&ws)).is_ok());
+        // 越界目录拒绝
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let scope = format!("ws:{}", outside.to_string_lossy());
+        assert!(validate_ws_scope(&scope, std::slice::from_ref(&ws)).is_err());
+        // 未注册工作区的 .aiconsole 同样拒绝
+        let other = root.join("other").join(".aiconsole").join("claude-home");
+        std::fs::create_dir_all(&other).unwrap();
+        let scope = format!("ws:{}", other.to_string_lossy());
+        assert!(validate_ws_scope(&scope, &[ws]).is_err());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn session_path_must_stay_in_whitelist() {
+        let root = temp_root("sess");
+        let proj = root.join("proj");
+        let sess_dir = proj.join(".aiconsole").join("claude-home").join("projects");
+        std::fs::create_dir_all(&sess_dir).unwrap();
+        let inside = sess_dir.join("s.jsonl");
+        std::fs::write(&inside, "{}\n").unwrap();
+        let outside = root.join("evil.jsonl");
+        std::fs::write(&outside, "{}\n").unwrap();
+        let data_dir = root.join("data");
+        let imports = data_dir.join("imports");
+        std::fs::create_dir_all(&imports).unwrap();
+        let imported = imports.join("i.jsonl");
+        std::fs::write(&imported, "{}\n").unwrap();
+        let ws = Workspace {
+            project_path: proj.to_string_lossy().to_string(),
+            ..Default::default()
+        };
+
+        // 工作区 .aiconsole 与 <data_dir>/imports 内放行
+        assert!(validate_session_path(&inside.to_string_lossy(), &data_dir, std::slice::from_ref(&ws)).is_ok());
+        assert!(validate_session_path(&imported.to_string_lossy(), &data_dir, std::slice::from_ref(&ws)).is_ok());
+        // 白名单之外拒绝
+        assert!(validate_session_path(&outside.to_string_lossy(), &data_dir, &[ws]).is_err());
+        // 不存在的文件报错
+        let missing = root.join("nope.jsonl");
+        assert!(validate_session_path(&missing.to_string_lossy(), &data_dir, &[]).is_err());
+        std::fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[cfg(test)]
+mod provider_endpoint_tests {
+    use super::{chat_probe_endpoint, models_endpoint};
+
+    #[test]
+    fn models_endpoint_appends_v1_when_missing() {
+        assert_eq!(
+            models_endpoint("https://api.anthropic.com"),
+            "https://api.anthropic.com/v1/models"
+        );
+        assert_eq!(
+            models_endpoint("https://api.openai.com/v1"),
+            "https://api.openai.com/v1/models"
+        );
+        // 尾斜杠与首尾空白都被规整
+        assert_eq!(
+            models_endpoint(" https://api.openai.com/v1/ "),
+            "https://api.openai.com/v1/models"
+        );
+    }
+
+    #[test]
+    fn chat_probe_endpoint_routes_by_tool() {
+        assert_eq!(
+            chat_probe_endpoint("https://api.anthropic.com", "claude"),
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            chat_probe_endpoint("https://api.openai.com/v1", "codex"),
+            "https://api.openai.com/v1/chat/completions"
+        );
+        assert_eq!(
+            chat_probe_endpoint("https://api.kimi.com/coding/v1", "kimi"),
+            "https://api.kimi.com/coding/v1/chat/completions"
+        );
+        // 已含 /v1 时不重复拼
+        assert_eq!(
+            chat_probe_endpoint("https://x.dev/v1", "claude"),
+            "https://x.dev/v1/messages"
+        );
+    }
 }

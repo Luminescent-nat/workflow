@@ -28,5 +28,30 @@
       },
       "surface": "#0d1117"
     }
+  },
+  "terminal": {
+    "scheme": {
+      "name": "autoflows-midnight-pro",
+      "background": "#0d1117",
+      "foreground": "#dde6ee",
+      "cursorColor": "#6e8bff",
+      "selectionBackground": "#313f6f",
+      "black": "#7c828c",
+      "red": "#f48179",
+      "green": "#79f483",
+      "yellow": "#f4d579",
+      "blue": "#799ef4",
+      "purple": "#7992f4",
+      "cyan": "#79eaf4",
+      "white": "#c3d2df",
+      "brightBlack": "#9398a0",
+      "brightRed": "#f5928b",
+      "brightGreen": "#8bf594",
+      "brightYellow": "#f5da8b",
+      "brightBlue": "#8babf5",
+      "brightPurple": "#8ba1f5",
+      "brightCyan": "#8becf5",
+      "brightWhite": "#cad7e2"
+    }
   }
 }

@@ -1,15 +1,18 @@
 import { NavLink } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import {
   MonitorCheck,
   KeyRound,
   Store,
   Workflow,
   FolderKanban,
+  MessageSquare,
   Palette,
   Settings as SettingsIcon,
   Command,
 } from "lucide-react";
 import clsx from "clsx";
+import { ipc } from "@/ipc";
 import { useI18n } from "@/i18n";
 
 const items = [
@@ -18,12 +21,14 @@ const items = [
   { to: "/market", labelKey: "nav.market", icon: Store, end: false },
   { to: "/roles", labelKey: "nav.roles", icon: Workflow, end: false },
   { to: "/workspaces", labelKey: "nav.workspaces", icon: FolderKanban, end: false },
+  { to: "/sessions", labelKey: "nav.sessions", icon: MessageSquare, end: false },
   { to: "/themes", labelKey: "nav.themes", icon: Palette, end: false },
   { to: "/settings", labelKey: "nav.settings", icon: SettingsIcon, end: false },
 ];
 
 export default function Sidebar() {
   const { t } = useI18n();
+  const { data: appInfo } = useQuery({ queryKey: ["appInfo"], queryFn: ipc.appInfo });
   return (
     <aside className="flex w-56 shrink-0 flex-col border-r border-[var(--brand-200)] bg-white">
       <div className="px-5 py-5">
@@ -63,17 +68,18 @@ export default function Sidebar() {
         ))}
       </nav>
 
-      <div className="mx-3 mb-3 mt-auto rounded-xl bg-[var(--brand-50)] p-3">
-        <div className="flex items-center justify-between">
-          <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--brand-400)]">
-            Version
-          </span>
-          <span className="rounded-full bg-[var(--brand-200)] px-2 py-0.5 text-[10px] font-bold text-[var(--brand-600)]">
-            v1.0.0
-          </span>
+      {appInfo && (
+        <div className="mx-3 mb-3 mt-auto rounded-xl bg-[var(--brand-50)] p-3">
+          <div className="flex items-center justify-between">
+            <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--brand-400)]">
+              Version
+            </span>
+            <span className="rounded-full bg-[var(--brand-200)] px-2 py-0.5 text-[10px] font-bold text-[var(--brand-600)]">
+              v{appInfo.version}
+            </span>
+          </div>
         </div>
-        <div className="mt-0.5 text-[10px] text-[var(--brand-400)]">MVP Preview</div>
-      </div>
+      )}
     </aside>
   );
 }

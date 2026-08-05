@@ -1,7 +1,9 @@
 //! 功能5:Skills + MCP 合并市场。
 //! 内置精选目录(随包,离线可用)+ 在线刷新缓存。
-//! Skills 安装到 ~/.claude/skills/<id>/SKILL.md;
-//! MCP 可写入 Claude Code(~/.claude.json)/ Claude 桌面 / Codex(config.toml)。
+//! Skills 安装到 ~/.claude/skills/<id>/SKILL.md(Claude)/ ~/.codex/skills(Codex)/
+//! $KIMI_CODE_HOME/skills(Kimi,同为目录式 SKILL.md,frontmatter 要求一致);
+//! MCP 可写入 Claude Code(~/.claude.json)/ Claude 桌面 / Codex(config.toml)/
+//! Kimi($KIMI_CODE_HOME/mcp.json,JSON 形状与 Claude 相同)。
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -27,6 +29,8 @@ pub struct SkillItem {
     pub claude_installed: bool,
     #[serde(default)]
     pub codex_installed: bool,
+    #[serde(default)]
+    pub kimi_installed: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -58,7 +62,8 @@ pub fn skills_catalog(data_dir: &Path) -> Vec<SkillItem> {
     for it in &mut items {
         it.claude_installed = skill_installed_in(&paths::claude_skills_dir(), &it.id);
         it.codex_installed = skill_installed_in(&paths::codex_dir().join("skills"), &it.id);
-        it.installed = it.claude_installed || it.codex_installed;
+        it.kimi_installed = skill_installed_in(&paths::kimi_skills_dir(), &it.id);
+        it.installed = it.claude_installed || it.codex_installed || it.kimi_installed;
     }
     items
 }
@@ -71,11 +76,27 @@ pub fn mcp_catalog(data_dir: &Path) -> Vec<McpServer> {
 
 // ---- Skills 安装/移除 ----
 
-fn skill_dir(id: &str) -> PathBuf {
-    paths::claude_skills_dir().join(id)
-}
 fn skill_installed_in(skills_dir: &Path, id: &str) -> bool {
     skills_dir.join(id).join("SKILL.md").exists()
+}
+
+/// 解析 skill 安装目标为目录列表:claude/codex/kimi 单工具、both(Claude+Codex)、all(三工具)。
+fn skill_target_dirs(target: &str) -> Result<Vec<PathBuf>, String> {
+    match target {
+        "claude" => Ok(vec![paths::claude_skills_dir()]),
+        "codex" => Ok(vec![paths::codex_dir().join("skills")]),
+        "kimi" => Ok(vec![paths::kimi_skills_dir()]),
+        "both" => Ok(vec![
+            paths::claude_skills_dir(),
+            paths::codex_dir().join("skills"),
+        ]),
+        "all" => Ok(vec![
+            paths::claude_skills_dir(),
+            paths::codex_dir().join("skills"),
+            paths::kimi_skills_dir(),
+        ]),
+        other => Err(format!("未知 skill 目标: {}", other)),
+    }
 }
 
 fn write_skill(skills_dir: &Path, item: &SkillItem) -> Result<(), String> {
@@ -97,16 +118,7 @@ pub fn install_skill_for(data_dir: &Path, id: &str, target: &str) -> Result<(), 
         .into_iter()
         .find(|s| s.id == id)
         .ok_or_else(|| "skill 不存在".to_string())?;
-    let mut targets = Vec::new();
-    match target {
-        "claude" => targets.push(paths::claude_skills_dir()),
-        "codex" => targets.push(paths::codex_dir().join("skills")),
-        "both" => {
-            targets.push(paths::claude_skills_dir());
-            targets.push(paths::codex_dir().join("skills"));
-        }
-        other => return Err(format!("未知 skill 目标: {}", other)),
-    }
+    let targets = skill_target_dirs(target)?;
     for dir in &targets {
         snapshots::create(
             data_dir,
@@ -135,16 +147,10 @@ pub fn remove_skill(data_dir: &Path, id: &str) -> Result<(), String> {
 }
 
 pub fn remove_skill_for(data_dir: &Path, id: &str, target: &str) -> Result<(), String> {
-    let mut dirs = Vec::new();
-    match target {
-        "claude" => dirs.push(skill_dir(id)),
-        "codex" => dirs.push(paths::codex_dir().join("skills").join(id)),
-        "both" => {
-            dirs.push(skill_dir(id));
-            dirs.push(paths::codex_dir().join("skills").join(id));
-        }
-        other => return Err(format!("未知 skill 目标: {}", other)),
-    }
+    let dirs: Vec<PathBuf> = skill_target_dirs(target)?
+        .into_iter()
+        .map(|d| d.join(id))
+        .collect();
     for dir in dirs {
         snapshots::create(
             data_dir,
@@ -177,6 +183,7 @@ pub fn apply_mcp(data_dir: &Path, server: &McpServer, targets: &[String]) -> Res
                 apply_mcp_json(data_dir, &p, server)?;
             }
             "codex" => apply_mcp_codex(data_dir, server)?,
+            "kimi" => apply_mcp_json(data_dir, &paths::kimi_mcp_json(), server)?,
             other => return Err(format!("未知目标: {}", other)),
         }
     }
@@ -252,6 +259,7 @@ pub fn import_mcp(target: &str) -> Result<Vec<McpServer>, String> {
             import_mcp_json(&p)
         }
         "codex" => import_mcp_codex(),
+        "kimi" => import_mcp_json(&paths::kimi_mcp_json()),
         other => Err(format!("未知目标: {}", other)),
     }
 }
@@ -344,6 +352,7 @@ pub fn remove_mcp(data_dir: &Path, name: &str, targets: &[String]) -> Result<(),
                 }
             }
             "codex" => remove_mcp_codex(data_dir, name)?,
+            "kimi" => remove_mcp_json(data_dir, &paths::kimi_mcp_json(), name)?,
             other => return Err(format!("未知目标: {}", other)),
         }
     }
@@ -585,5 +594,77 @@ mod tests {
         let mcp: Vec<McpServer> = serde_json::from_str(MCP_JSON).unwrap();
         assert!(!skills.is_empty());
         assert!(!mcp.is_empty());
+    }
+
+    #[test]
+    fn kimi_mcp_apply_import_remove_roundtrip() {
+        let data = temp();
+        let home = data.join("kimi-home");
+        std::fs::create_dir_all(&home).unwrap();
+        // kimi_mcp_json() 经 KIMI_CODE_HOME 重定向到临时目录,避免触碰真实 ~/.kimi-code
+        std::env::set_var("KIMI_CODE_HOME", &home);
+        let r = (|| -> Result<(), String> {
+            let mut env = BTreeMap::new();
+            env.insert("T".to_string(), "v".to_string());
+            let s = McpServer {
+                id: "github".into(),
+                name: "github".into(),
+                description: String::new(),
+                command: "npx".into(),
+                args: vec!["-y".into(), "srv".into()],
+                env,
+            };
+            apply_mcp(&data, &s, &["kimi".to_string()])?;
+            // mcp.json 与 Claude 同形状
+            let v: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(home.join("mcp.json")).unwrap()).unwrap();
+            assert_eq!(v["mcpServers"]["github"]["command"], "npx");
+            assert_eq!(v["mcpServers"]["github"]["env"]["T"], "v");
+
+            let imported = import_mcp("kimi")?;
+            assert_eq!(imported.len(), 1);
+            assert_eq!(imported[0].name, "github");
+            assert_eq!(imported[0].command, "npx");
+            assert_eq!(imported[0].args, vec!["-y".to_string(), "srv".to_string()]);
+
+            remove_mcp(&data, "github", &["kimi".to_string()])?;
+            assert!(import_mcp("kimi")?.is_empty());
+            Ok(())
+        })();
+        std::env::remove_var("KIMI_CODE_HOME");
+        r.unwrap();
+        std::fs::remove_dir_all(&data).ok();
+    }
+}
+
+#[cfg(test)]
+mod skill_target_tests {
+    use super::skill_target_dirs;
+
+    #[test]
+    fn all_covers_three_distinct_tools() {
+        let dirs = skill_target_dirs("all").unwrap();
+        assert_eq!(dirs.len(), 3);
+        assert!(dirs[0] != dirs[1] && dirs[1] != dirs[2] && dirs[0] != dirs[2]);
+    }
+
+    #[test]
+    fn both_is_claude_and_codex_only() {
+        let dirs = skill_target_dirs("both").unwrap();
+        assert_eq!(dirs.len(), 2);
+        assert!(dirs[0] != dirs[1]);
+    }
+
+    #[test]
+    fn single_tool_targets() {
+        assert_eq!(skill_target_dirs("claude").unwrap().len(), 1);
+        assert_eq!(skill_target_dirs("codex").unwrap().len(), 1);
+        assert_eq!(skill_target_dirs("kimi").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn unknown_target_is_error() {
+        assert!(skill_target_dirs("nope").is_err());
+        assert!(skill_target_dirs("").is_err());
     }
 }

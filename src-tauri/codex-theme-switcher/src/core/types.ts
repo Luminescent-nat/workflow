@@ -1,3 +1,35 @@
+export interface TerminalColorScheme {
+  name?: string;
+  background: string;
+  foreground: string;
+  cursorColor: string;
+  selectionBackground: string;
+  black: string;
+  red: string;
+  green: string;
+  yellow: string;
+  blue: string;
+  purple: string;
+  cyan: string;
+  white: string;
+  brightBlack: string;
+  brightRed: string;
+  brightGreen: string;
+  brightYellow: string;
+  brightBlue: string;
+  brightPurple: string;
+  brightCyan: string;
+  brightWhite: string;
+}
+
+export interface TerminalThemeSection {
+  scheme: TerminalColorScheme;
+  /** Relative to the theme pack directory (e.g. "art.png"). */
+  backgroundImage?: string;
+  backgroundImageOpacity?: number;
+  backgroundImageAlignment?: string;
+}
+
 export interface ThemeManifest {
   id: string;
   name: string;
@@ -9,6 +41,8 @@ export interface ThemeManifest {
     surface: string;
     ink: string;
   };
+  /** Terminal (CLI) profile colors for Windows Terminal / iTerm2 targets. */
+  terminal?: TerminalThemeSection;
   /** Override values written to [desktop] in ~/.codex/config.toml */
   desktop?: {
     appearanceTheme?: string;
@@ -84,4 +118,38 @@ export interface CdpTarget {
   url: string;
   type: string;
   webSocketDebuggerUrl: string;
+}
+
+export type TargetKind = "desktop" | "cli";
+
+export interface TargetStatus {
+  id: string;
+  kind: TargetKind;
+  displayName: string;
+  installed: boolean;
+  detail?: string;
+  currentTheme?: string;
+}
+
+export interface TargetApplyOptions {
+  exportDir?: string;
+  restartIfNeeded?: boolean;
+  restartExisting?: boolean;
+  profilePath?: string;
+  port?: number;
+  timeoutMs?: number;
+}
+
+export interface SkinTarget {
+  id: string;
+  kind: TargetKind;
+  displayName: string;
+  /** CDP debug port used when launching desktop targets (needed for skin launchers). */
+  debugPort?: number;
+  detect(): Promise<TargetStatus>;
+  apply(theme: ThemePack, options?: TargetApplyOptions): Promise<unknown>;
+  remove(): Promise<unknown>;
+  verify?(): Promise<unknown>;
+  /** Target-specific CSS layered on the generic skin (desktop targets with opaque root containers). */
+  extraCss?: (theme: ThemePack) => string;
 }
