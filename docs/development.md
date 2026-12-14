@@ -242,6 +242,6 @@ cargo test --manifest-path src-tauri/Cargo.toml installed_model_menus -- --ignor
 - 交付运行不主动提交或推送用户项目。
 - 发布安装包前重新执行全量检查和真实 CLI 手动验收。
 - 2.1.0 的权威版本来源为 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 和 `src-tauri/tauri.conf.json`；后端环境信息通过 `env!("CARGO_PKG_VERSION")` 读取 Cargo 版本，不另维护常量。
-- 本地仅生成 Windows NSIS 安装包时运行 `npm run tauri build -- --bundles nsis`。该命令不安装、不启动、不发布应用。
-- 若运行中的应用锁住 release 二进制，不终止进程、不清理旧产物；PowerShell 使用 `$env:CARGO_TARGET_DIR = "target-autoflows-2.1.0"` 后执行同一 NSIS 构建，沿用现有 npm/Rust 缓存，产物在对应目标目录的 `release/bundle/nsis/`。
+- Windows x64 内测版运行 `npm run packager`，先编译 Tauri release 程序，再由 `scripts/package-windows.mjs` 调用 `@crabnebula/packager` 生成当前用户安装的 NSIS 向导。读取 Tauri 版本、产品名和标识，核对 npm 版本与二进制架构。产物在 `src-tauri/target/release/packager/<版本>/Auto-flows-<版本>-x64-setup.exe`，终端输出 SHA-256。该命令不安装、不启动、不发布应用。
+- 若运行中的应用锁住 release 二进制，不终止进程、不清理旧产物；PowerShell 使用 `$env:CARGO_TARGET_DIR = "target-autoflows-2.1.0"` 后执行同一 Packager 构建，沿用现有 npm/Rust 缓存，产物在对应目标目录的 `release/packager/<版本>/`。
 - 构建者只有在 QA 明确确认全量检查与真实任务室验收通过后才打包；未运行的检查必须报告为未运行，不能以文档或版本更新代替 QA。

@@ -2,9 +2,11 @@
 
 Auto flows 2.1.0 是一套任务优先的 Windows 本地多 CLI 交付工具。输入真实工程目标后，可在任务室查看节点活动、实际输出、人工消息、交接、验证、审核、预算和证据。原有团队设计、模型分工、价格资料以及单项/批量交付继续可用。
 
-[下载 Windows x64 内测包](https://github.com/Luminescent-nat/workflow/releases/download/preview-2.1.0/Auto-flows-2.1.0-Windows-preview.zip) · [版本说明与校验值](https://github.com/Luminescent-nat/workflow/releases/tag/preview-2.1.0) · [快速上手](docs/QUICKSTART.zh-CN.md) · [开发与测试](docs/development.md) · [任务室与协作协议](docs/task-room-architecture.md)
+### [下载 Windows x64 安装程序（2.1.0 内测版 · EXE）](https://github.com/Luminescent-nat/workflow/releases/download/preview-2.1.0/Auto-flows-2.1.0-x64-setup.exe)
 
-解压后运行 `auto-flows.exe`。这是未签名的 Windows 内测版，需安装 WebView2，并自行配置至少一个可用的 CLI。压缩包不含账号或凭证。
+双击 `Auto-flows-2.1.0-x64-setup.exe`，按向导安装后从开始菜单打开 **Auto flows**。无需解压、下载源码或自行编译。内测版未签名，请核对发布页的 SHA-256。运行需要 WebView2 和至少一个已配置的 CLI。
+
+[版本说明与校验值](https://github.com/Luminescent-nat/workflow/releases/tag/preview-2.1.0) · [快速上手](docs/QUICKSTART.zh-CN.md) · [开发与测试](docs/development.md) · [任务室与协作协议](docs/task-room-architecture.md)
 
 ## 2.1.0 内测版更新
 
@@ -119,22 +121,22 @@ cargo test --manifest-path src-tauri/Cargo.toml
 cargo check --manifest-path src-tauri/Cargo.toml
 ```
 
-本地 Windows NSIS 安装包（只生成安装包，不安装、不发布）：
+本地生成 Windows x64 安装程序（Packager + NSIS，不安装、不发布）：
 
 ```powershell
 npm ci
-npm run tauri build -- --bundles nsis
+npm run packager
 ```
 
-安装包位于 `src-tauri/target/release/bundle/nsis/`。若正在运行的 Auto flows 锁住了既有 release 二进制，不要终止进程或清理目录；改用独立 Cargo 目标目录和已有 npm/Rust 缓存复现构建：
+安装包位于 `src-tauri/target/release/packager/2.1.0/`。若正在运行的 Auto flows 锁住了既有 release 二进制，不要终止进程或清理目录；改用独立 Cargo 目标目录和已有 npm/Rust 缓存复现构建：
 
 ```powershell
 $env:CARGO_TARGET_DIR = "target-autoflows-2.1.0"
-npm run tauri build -- --bundles nsis
+npm run packager
 Remove-Item Env:CARGO_TARGET_DIR
 ```
 
-此安装包位于 `src-tauri/target-autoflows-2.1.0/release/bundle/nsis/`。完整 NSIS + MSI 构建可运行 `npm run tauri build`。发布前应在干净临时工程完成全量检查和真实 CLI 验收；单元测试不能代替真实 CLI 验证。
+此安装包位于 `src-tauri/target-autoflows-2.1.0/release/packager/2.1.0/`。发布前应在干净临时工程完成全量检查和真实 CLI 验收；单元测试不能代替真实 CLI 验证。
 
 ## 安装与版本核验
 

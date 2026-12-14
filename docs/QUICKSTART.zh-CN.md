@@ -1,6 +1,10 @@
 # Auto flows 2.1.0 · Windows 内测版
 
-将压缩包完整解压，在已安装 WebView2 的 Windows 电脑上运行 `auto-flows.exe`。这是本地内测程序，不是安装向导。应用会使用本机应用数据目录，不随压缩包携带账号、CLI 或供应商配置。
+1. [下载 Windows x64 安装程序](https://github.com/Luminescent-nat/workflow/releases/download/preview-2.1.0/Auto-flows-2.1.0-x64-setup.exe)。内测版未签名，请从[发布页](https://github.com/Luminescent-nat/workflow/releases/tag/preview-2.1.0)核对 SHA-256，不需要下载 Source code。
+2. 保存正在进行的工作并退出旧版。双击 `Auto-flows-2.1.0-x64-setup.exe`，按向导选择安装目录。默认安装到当前用户目录。
+3. 从开始菜单打开 **Auto flows**。若系统缺少 WebView2，请安装 [Microsoft WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。程序不附带 CLI、账号或供应商配置。
+
+需要卸载时，在 Windows「设置 → 应用」中找到 **Auto flows** 并选择「卸载」。
 
 ## 第一次使用
 
