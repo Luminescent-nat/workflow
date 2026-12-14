@@ -1,99 +1,194 @@
 # Auto flows
 
-Auto flows is a Windows desktop console for running Claude Code, OpenAI Codex, and Kimi Code in a managed, project-oriented workflow.
+Auto flows 2.1.0 是一套任务优先的 Windows 本地多 CLI 交付工具。输入真实工程目标后，可在任务室查看节点活动、实际输出、人工消息、交接、验证、审核、预算和证据。原有团队设计、模型分工、价格资料以及单项/批量交付继续可用。
 
-It brings environment checks, API provider switching, Skills and MCP management, role workflows, isolated workspaces, conversation export, snapshots, and language switching into one application.
+[快速上手](docs/QUICKSTART.zh-CN.md) · [开发与测试](docs/development.md) · [任务室与协作协议](docs/task-room-architecture.md)
 
-Current release: **v2.0.1** (Windows only)
+## 2.1.0 内测版更新
 
-## Features
+- **一个任务，多种 CLI**：Claude Code、Codex、Kimi Code 可分别负责规划、执行与审核。每个成员独立选择连接、模型和工作目录，启动前检查本机配置。
+- **减少人工转述**：默认只在关键决策时等待用户。成员可就接口问题进行一次只读问答，交接内容和消息送达状态可追溯。
+- **减少重复调用**：审核明确指出问题成员时，只重做受影响的工作；验证失败则跳过审核并重新执行。每轮显示复用来源、预算和验收证据。
+- **升级注意**：本版移除了市场、静态角色包和皮肤管理，旧交付记录仍可查看。Windows 策略可能限制 Codex 写入，建议先在临时工程验证，并为任务配置可信的测试命令。
 
-- **Environment management**: detect Node.js, npm, Git, Claude Code CLI, Codex CLI, Kimi Code CLI, and Claude Desktop; install, update, or remove supported tools.
-- **Version visibility**: show the current application version and update version on the Environment page.
-- **API providers**: manage Claude, Codex, and Kimi API providers, import existing config, reveal API keys while editing, test connectivity, and switch active providers.
-- **Skills market**: view installed CLI Skills by Claude, Codex, or Kimi Code, install curated Skills, and remove Skills per target.
-- **MCP market**: configure MCP servers for Claude Code, Claude Desktop, Codex, and Kimi Code; import and remove existing MCP entries.
-- **Role workflows**: apply or remove 16 built-in role workflow packs independently for Claude, Codex, and Kimi Code, with clear per-target status, and author custom packs in the built-in editor.
-- **Workspaces**: isolate Claude, Codex, and Kimi Code configuration per project with separate providers, Skills, roles, and launch targets.
-- **Conversation management**: browse global or workspace conversation history from multiple sources (Claude, Codex, Kimi Code, Gemini, with ChatGPT import), auto-preview selected conversations, export Markdown, and delete sessions with snapshot backup.
-- **Snapshots**: restore previous provider, Skill, MCP, role, and workspace configuration states.
-- **Theme manager**: apply or restore visual skins across desktop apps (ChatGPT/Codex desktop, Kimi desktop, WorkBuddy) and CLI tools (Claude Code, Codex CLI, Kimi CLI) via Windows Terminal profiles with readability-safe background art, including Genshin Impact character themes.
-- **Languages**: switch the interface between English, Japanese, Simplified Chinese, and Traditional Chinese.
+## 从任务到交付
 
-## Requirements
+1. 在「工作台」打开工程，点击「新建任务」，写下目标。可以只为本次任务更换某位成员的 CLI、连接或模型，检查目录、预算与验证命令。长期分工在「团队设置」修改。首次使用也可选择三人精简方案。
+2. 选择交互模式并发布：
+   - **关键决策（新任务默认）**：仅在首轮有偏好问题且没有提前留言时等待，300 秒后按原任务继续。内置执行者间可进行一次技术问答：对方只读回答，提问者再续做，最多增加两次计入预算的调用。执行期间补充给 Codex、Kimi 的要求可在返回后触发一次带上下文的续问。
+   - **自动**：节点按依赖运行，任务室消息随该节点下一次团队 CLI 调用的实际 Prompt 消费。
+   - **引导**：成功依赖完成后，每个就绪工人在首次调用前等待人工继续、跳过或回复。同一批次全部确认或等待 300 秒后开工；等待期间不调用模型。负责人给出偏好选项时，点击选项只填入草稿。
+3. 在任务室查看真实事件和等待节点。只有消息确实进入 Prompt 后才显示已纳入；终态仍未消费的消息显示未使用，不会宣称已经送达活动进程。
+4. 在「分工与交接」查看实际进入下游输入的摘要。终态打开「改动与验收」查看末轮验证和审核、diff 与预算，必要时导出 Markdown/JSON。要继续改进，选择「基于此结果新建任务」，编辑后再发布。
 
-- Windows 10 or later
-- Node.js 18 or later
-- npm
-- Rust toolchain with the MSVC target
-- Visual Studio 2022 Build Tools with C++ build tools
-- Optional: Claude Code CLI, Codex CLI, Claude Desktop, Git
+启动前会做本地预检，不代表联网、余额或写入权限可用。建议命令只填入，不会立即执行。点击「开始任务」旁的命令可直接定位到输入框。**仅审核通过不代表测试通过**；配置可信验证命令且通过后，才可结合明确的审核 PASS 获得「工程验证与审核通过」。
 
-## Installation
+审核只指出文档问题时，独立的前后端成果可以复用；涉及依赖、问答或重叠目录的成员一起返工。工程验证失败且无法归因时全组重做。复用不会重复调用，验证与审核仍要重新通过。
 
-Use a packaged release when available. The app stores its configuration under the current Windows user profile and does not require a shared system service.
+![成员问答与文档返工，真实桌面应用与离线测试数据](docs/collaboration.png)
 
-For source-based use, install the prerequisites above, install dependencies, and launch the Tauri application from the repository root.
+![工作台引导回复，真实桌面应用与离线测试数据](docs/workbench.png)
 
-## Usage
+引导门空闲等待 **300 秒**，实现允许的有界范围为 120–900 秒。Claude 工人运行期间提交的消息可触发一次有界续问：CLI 支持时通过 `--session-id` / `--resume` 恢复同一原生会话，否则明确标记为带上下文的后续调用。续问发生在下游和 Reviewer 之前，额外调用计入同一预算与证据，不会无限循环。其他 CLI 可采用下一次调用消费。
 
-1. Open **Environment** and confirm the base runtime is ready.
-2. Open **API Providers** and add or import Claude and Codex providers.
-3. Open **Market** to install Skills or configure MCP servers.
-4. Open **Role Workflows** and apply a workflow pack to Claude, Codex, or both.
-5. Open **Workspaces**, create a project workspace, choose providers and optional roles/Skills, then launch Claude or Codex.
-6. Open **Conversation Records** inside Workspaces to preview, export, or delete conversation history.
-7. Open **Theme Manager**, pick a target tool tab, select a skin, and choose **Apply Skin**. Use **Restore Default** to remove the skin and recover the backed-up configuration.
+任务室内容来自持久化真实事件，不是预设摘要。旧历史没有任务室 sidecar 时显示空记录且只读。工作区中既有 CLI 启动项是明确标注的**独立会话**，不参与任务室交接；本版本不会为团队任务自动弹出原生终端窗口。
 
-## Theme Manager
+## 团队设计与模型资料
 
-The Theme Manager page applies visual skins to multiple tools, grouped by target tab:
+「模型分工」按角色列出 CLI、供应商、模型和输入/输出单价。点击某一行的「选模型」，可以读取该连接的模型菜单，或用「比较所有连接」按名称、个人擅长任务备注与单价筛选。可先给候选模型保存资料，再将选中的模型分配给该角色。选择「跟随默认模型」可在发布时使用连接的默认配置。
 
-- **Desktop apps** — ChatGPT desktop (formerly Codex desktop), Kimi desktop, and WorkBuddy receive CSS/JS themes through Chromium remote debugging. If debugging is not already available, the app restarts once to enable it; later theme changes apply live. Installation files are never modified. Claude desktop appears as a tab but is shown as not installed when undetected.
-- **CLI tools** — Claude Code, Codex CLI, and Kimi CLI receive Windows Terminal profiles that pair a contrast-checked 16-color scheme with low-opacity background art pinned to the bottom-right corner, so terminal text stays readable. Applying a CLI skin writes new profiles/schemes to the Windows Terminal `settings.json` (a backup is made first); restoring removes only the entries the app created.
+![模型分工与模型目录示例](docs/model-library.png)
 
-Before applying a desktop theme, ensure the target application is installed and Node.js is available on `PATH`. The first application creates a backup of the tool's configuration (for example `~/.codex/config.toml`). Restoring the default theme removes the injected styling, stops the theme helper, and restores that backup when present.
+1. 打开项目目录。默认团队包含项目负责人、前端工程师、后端工程师、文档管理和交付审核五个节点。
+2. 点击节点选择 CLI、供应商和模型。优先使用已激活的供应商，否则使用本机 CLI 配置。复制执行节点即可多开同一 CLI。执行目录可以留空；独立子目录里的工程师可以并行。
+3. 从一个节点的右侧端口拖到另一个节点的左侧端口，表示后者等待前者并接收交接摘要。新团队默认让文档成员等待前端和后端交接，再编写说明；已有团队保持原有连线。点击连线可移除。
+4. 在「发布设置」中填写项目验证命令、总预算和返工轮数。发布时固定团队快照；以后在这个项目输入一次任务即可。重复发布到同一项目会排队。
 
-The included themes are visual adaptations only. They are unrelated to models, API providers, or workspace configuration. For standalone CLI use and theme authoring, see `src-tauri/codex-theme-switcher/README.md`.
+Claude Code、Codex 和 Kimi Code 可担任任意角色。工程师节点还可使用 Gemini CLI、OpenCode、Aider 的启动配置，或选择自己的可执行文件 / JS 入口。自定义 CLI 须支持无人值守的单次任务与文本输出。发给工人的决定会随该工人的摘要交给下游和 Reviewer，长内容按协议截断。
 
-## Configuration
+![工程发布台示例：后端向文档节点交接](docs/team-studio.png)
 
-Auto flows writes tool configuration only through explicit actions such as provider switching, Skill installation, MCP application, role application, or workspace launch.
+## 已实现的交付闭环
 
-Global configuration targets include:
+```text
+交付目标 + 验收标准 + 预算
+            ↓
+Leader：生成精简任务契约（只读）
+            ↓
+Worker：在真实工作区中实现（允许修改与执行命令）
+            ↓
+确定性验证：编译 / lint / 测试命令（可选）
+            ↓
+Reviewer：核对目标、代码 diff 和验证证据（只读）
+       PASS ↓              ↓ FAIL
+     交付完成              有限轮次返工
+```
 
-- Claude Code: `~/.claude`
-- Claude Desktop MCP config: `%APPDATA%\Claude\claude_desktop_config.json`
-- Codex: `~/.codex`
-- Kimi Code: `~/.kimi-code`
+- **多 CLI / 多模型**：三个角色可分别选择 CLI、供应商、模型和角色要求，也可以复用同一供应商。
+- **隔离运行**：每次交付、每个角色使用独立 CLI home，不切换或污染全局供应商配置。
+- **验收不是自我汇报**：Worker 不能自行宣告通过；Reviewer 必须输出机器可识别的 `DELIVERY_VERDICT: PASS` 或 `FAIL`。缺少结论按未通过处理。
+- **测试优先**：配置验证命令后，命令失败会直接返工，不浪费一次 Reviewer 调用。
+- **预算控制**：支持总 Token、估算费用、最大执行轮数和单阶段超时；每个模型阶段结束后检查预算。Claude 续问是额外模型调用，单独留证并计入预算；引导暂停不产生模型调用。
+- **证据留存**：保存任务契约、Prompt、stdout、stderr、最终回复、退出码、耗时、用量、费用、Git HEAD 和工作区 diff。
+- **证据导出**：导出 Markdown 报告和原始 JSON。
+- **异常可追踪**：应用重启后，未完成运行标记为“已中断”，不会伪装成成功。
+- **基础能力**：环境检测、供应商管理、隔离工作区、交互式 CLI 启动、会话预览/导出和配置快照。
 
-Workspace isolation uses:
+## 重要边界
 
-- `<project>/.aiconsole/claude-home`
-- `<project>/.aiconsole/codex-home`
-- `<project>/.aiconsole/kimi-home`
+- 在「交付运行 → 新建交付 → 添加子项目」里，一次可派发 1–4 个已注册目录。每个子项目可单独配置目标、验证命令、预算和三个角色。可同时运行两套 Claude Code 并指定不同模型，也可让 Kimi Code 负责另一子项目。每个子项目单独验收，在详情中可切换同批运行。
+- Token/费用预算在**阶段之间**强制执行。单次 CLI 调用内部无法被本系统提前精确计费；阶段仍受超时限制。
+- 只有 CLI 上报 usage，Token 统计才完整。Kimi Code 当前 stream-json 输出未提供统一用量字段时，界面明确显示“未上报”。
+- 费用优先采用 CLI 实报；否则按用户填写的输入/输出单价估算。缺少必要单价或用量时显示未知；部分阶段有金额时展示已知小计。**未上报用量不代表实际零成本。**
+- Worker 会修改真实工作区并执行命令。开始前应备份代码；系统 Prompt 禁止主动 `git commit` / `git push`，但不能替代权限隔离和人工审查。
+- 团队任务可在工作台二次确认停止。排队任务移出队列，已启动的 CLI 或验证会运行至返回或超时，仍可能产生费用；不再派发后续阶段，不回滚文件。
+- 不支持云端协同、自动发布和自动提交 Git。
 
-## Safety
+完整需求见 [`docs/product-requirements.md`](docs/product-requirements.md)，技术设计见 [`docs/architecture.md`](docs/architecture.md)。
 
-- Configuration-changing operations create snapshots before writing.
-- Workspace launches use isolated Claude/Codex homes to avoid polluting global configuration.
-- API keys are persisted in the app configuration and should be handled as secrets.
-- Conversation deletion creates a snapshot backup before removing the selected session file.
+## 环境要求
 
-## Versioning
+- Windows 10 或更高版本
+- Node.js 18 或更高版本与 npm
+- Rust MSVC 工具链
+- Visual Studio 2022 Build Tools（含 C++ 生成工具）
+- 至少一个可用的 Claude Code、Codex 或 Kimi Code CLI
+- 对应供应商的 API 配置；Git 可选，但 Git 工作区能提供更完整 diff 证据
 
-The app version is read from the bundled Tauri/Cargo package metadata. The update version is exposed separately so packaged builds can show the target update version.
+## 本地开发
 
-By default, the update version matches the current version.
+```bash
+npm ci
+npm run dev
+```
 
-## Troubleshooting
+桌面开发模式：
 
-- If a CLI works in `cmd` but not inside the app, reopen the app and run Environment detection again.
-- If Node.js or npm was installed during this session, use **Check again** on the Environment page after installation completes.
-- If Codex cannot connect, verify the selected provider, API key, model, and wire API mode.
-- If Claude or Codex launches with unexpected configuration, check whether the workspace is using global defaults or explicit workspace providers.
-- If a configuration change causes problems, open **Settings** and restore a recent snapshot.
+```bash
+npm run tauri dev
+```
+
+全量检查：
+
+```bash
+npm test
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml
+cargo check --manifest-path src-tauri/Cargo.toml
+```
+
+本地 Windows NSIS 安装包（只生成安装包，不安装、不发布）：
+
+```powershell
+npm ci
+npm run tauri build -- --bundles nsis
+```
+
+安装包位于 `src-tauri/target/release/bundle/nsis/`。若正在运行的 Auto flows 锁住了既有 release 二进制，不要终止进程或清理目录；改用独立 Cargo 目标目录和已有 npm/Rust 缓存复现构建：
+
+```powershell
+$env:CARGO_TARGET_DIR = "target-autoflows-2.1.0"
+npm run tauri build -- --bundles nsis
+Remove-Item Env:CARGO_TARGET_DIR
+```
+
+此安装包位于 `src-tauri/target-autoflows-2.1.0/release/bundle/nsis/`。完整 NSIS + MSI 构建可运行 `npm run tauri build`。发布前应在干净临时工程完成全量检查和真实 CLI 验收；单元测试不能代替真实 CLI 验证。
+
+## 安装与版本核验
+
+1. 在 Windows 10/11 关闭旧版安装向导，运行本地生成的 2.1.0 NSIS 安装包，按向导安装；本仓库的构建命令不会自动安装或启动应用。
+2. 启动后检查环境页和版本信息，版本应为 **2.1.0**。
+3. 注册一个临时工程，选择已配置 CLI，以很小的任务和低预算分别验证自动、关键决策、引导发布。
+4. 在引导模式确认工人在首次调用前等待，发送消息后只有真实消费才显示已纳入；检查任务室、验证、Reviewer verdict、预算与导出证据一致。
+5. 检查旧交付历史仍可读；无任务室 sidecar 的旧记录应为空且只读。
+
+API Key 不应出现在任务室、日志或导出中。若验证失败，应保留原始错误和证据，不要把人工判断当作后端 PASS。
+
+不要向仓库提交 API Key、交付证据、CLI home、工作区配置或本地构建产物。
+
+## 使用步骤
+
+1. 在“环境总览”确认所需 CLI 可用。
+2. 在“API 供应商”为所选 CLI 添加或导入供应商，并完成真实连接测试。
+3. 在“工作区”注册项目目录。
+4. 回到“交付运行”，点击“新建交付”。
+5. 填写目标、逐行验收标准、可选验证命令和预算。
+6. 为 Leader、Worker、Reviewer 分别选择 CLI、供应商、模型及角色要求。
+7. 启动后在“任务与结论”查看进度，在“阶段证据”核对原始输出，在“工作区 Diff”检查改动。
+8. 结束后导出证据。Reviewer 必须明确 PASS；若配置了验证还必须验证成功。未配置时最多显示「仅审核通过」。
+
+## 数据位置与安全
+
+应用数据默认位于 `%APPDATA%/auto-flows`：
+
+```text
+config.json                    供应商与工作区配置（含密钥，不得外传）
+deliveries/<run-id>/run.json   交付状态与证据（不含 API Key）
+deliveries/<run-id>/room.json   新团队任务的有界任务室 sidecar（旧运行可不存在）
+deliveries/<run-id>/homes/     各角色独立 CLI 配置（包含密钥）
+deliveries/<run-id>/artifacts/ CLI 最终消息等产物
+snapshots/                     配置和会话快照
+logs/                          应用诊断日志
+```
+
+任务室只持久化允许列表内的结构化事件和公开工具名/消息，配置的密钥在落盘前脱敏；消息长度、事件数和 sidecar 大小有界。交付证据可能包含代码、路径、Prompt 和错误，分享前仍需人工检查。删除已结束的交付会同时删除该运行目录、任务室 sidecar 及 CLI 密钥副本；运行未结束时禁止删除证据。恢复供应商或会话配置前，仍应确认快照范围。
+
+## 故障排查
+
+- **CLI 在 cmd 可用、应用内不可用**：重新打开应用并再次检测环境。
+- **Leader 规划失败**：检查对应供应商、模型和 API Key；Worker 不会继续执行。
+- **验证失败后反复返工**：检查验证命令是否能在工作区手动运行，并确认最大轮数与超时合理。
+- **Reviewer 未通过但输出看似肯定**：最终回复必须包含精确的 `DELIVERY_VERDICT: PASS` 标记，避免把模糊文本误判为通过。
+- **Token 或费用显示不完整**：这是 CLI 未上报用量，不是零消耗；可填写角色单价改善已上报部分的估算。
+- **运行显示已中断**：用户请求停止，或应用在上次运行未完成时退出，系统只保留中断前证据，不会自动重放可能重复修改文件的步骤。
+
+## 文档与规范
+
+- [产品需求与验收标准](docs/product-requirements.md)
+- [架构、数据模型与执行协议](docs/architecture.md)
+- [开发、测试与交付规范](docs/development.md)
+- [仓库协作约定](AGENTS.md)
 
 ## License
 
-No license has been declared yet.
+当前尚未声明许可证。

@@ -164,6 +164,10 @@ pub fn list(data_dir: &Path, scope: &str) -> Vec<SnapshotManifest> {
 
 /// 还原指定快照:存在的恢复,快照时不存在的则删除当前。
 pub fn restore(data_dir: &Path, scope: &str, id: &str) -> Result<(), String> {
+    // id 参与路径拼接,必须净化,防止 ../ 穿越到快照目录之外。
+    if id.is_empty() || id.len() > 64 || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("快照 ID 无效".into());
+    }
     let dir = scope_path(data_dir, scope).join(id);
     let bytes = fs::read(dir.join("manifest.json")).map_err(|e| e.to_string())?;
     let manifest: SnapshotManifest =
@@ -254,6 +258,15 @@ mod tests {
         // 其它 scope 不受影响
         create(&data, "mcp", "auto", None, "t", &[]).unwrap();
         assert_eq!(fs::read_dir(scope_path(&data, "mcp")).unwrap().count(), 1);
+        std::fs::remove_dir_all(&data).ok();
+    }
+
+    #[test]
+    fn restore_rejects_invalid_id() {
+        let data = std::env::temp_dir().join(format!("adc-snap-id-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&data).unwrap();
+        assert!(restore(&data, "provider:claude", "../../evil").is_err());
+        assert!(restore(&data, "provider:claude", "").is_err());
         std::fs::remove_dir_all(&data).ok();
     }
 }

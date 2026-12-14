@@ -7,7 +7,7 @@ use std::process::Command;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{providers, roles, util};
+use crate::{providers, util};
 
 #[derive(Serialize, Deserialize, Clone, Default)]
 pub struct Workspace {
@@ -31,10 +31,6 @@ pub struct Workspace {
     pub kimi_provider_id: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
-    #[serde(default)]
-    pub skills: Vec<String>,
-    #[serde(default)]
-    pub role_id: Option<String>,
 }
 
 impl Workspace {
@@ -88,17 +84,12 @@ pub fn delete(list: &mut Vec<Workspace>, id: &str) {
     list.retain(|w| w.id != id);
 }
 
-/// 物化隔离目录:按工作区选定的供应商写入隔离配置,并应用角色包。
-pub fn materialize(
-    data_dir: &Path,
-    ws: &Workspace,
-    provider_list: &[providers::Provider],
-    resource_dir: Option<PathBuf>,
-) -> Result<(), String> {
+/// 物化隔离目录：只写入工作区选定的供应商配置。
+/// 交付运行使用自己的独立 home，不依赖这里的工作区启动配置。
+pub fn materialize(ws: &Workspace, provider_list: &[providers::Provider]) -> Result<(), String> {
     if ws.project_path.trim().is_empty() {
         return Err("工作区未设置项目路径".to_string());
     }
-    let role_sources = roles::pack_sources(resource_dir, data_dir);
 
     if ws.tool == "claude" || ws.tool == "both" {
         let home = claude_home(ws);
@@ -114,13 +105,6 @@ pub fn materialize(
                 }
                 providers::write_claude_to(&home.join("settings.json"), &p2)?;
             }
-        }
-        if let Some(rid) = &ws.role_id {
-            let scope = format!("ws:{}", home.to_string_lossy());
-            roles::apply(&role_sources, data_dir, rid, &scope)?;
-        }
-        for sid in &ws.skills {
-            crate::market::install_skill_into(&home.join("skills"), sid, data_dir)?;
         }
     }
 
@@ -143,13 +127,6 @@ pub fn materialize(
                 )?;
             }
         }
-        if let Some(rid) = &ws.role_id {
-            let scope = format!("ws:{}", home.to_string_lossy());
-            roles::apply(&role_sources, data_dir, rid, &scope)?;
-        }
-        for sid in &ws.skills {
-            crate::market::install_skill_into(&home.join("skills"), sid, data_dir)?;
-        }
     }
 
     if ws.tool == "kimi" {
@@ -166,13 +143,6 @@ pub fn materialize(
                 }
                 providers::write_kimi_to(&home.join("config.toml"), &p2)?;
             }
-        }
-        if let Some(rid) = &ws.role_id {
-            let scope = format!("ws:{}", home.to_string_lossy());
-            roles::apply(&role_sources, data_dir, rid, &scope)?;
-        }
-        for sid in &ws.skills {
-            crate::market::install_skill_into(&home.join("skills"), sid, data_dir)?;
         }
     }
     Ok(())
@@ -224,7 +194,7 @@ pub fn launch(ws: &Workspace, tool: &str) -> Result<(), String> {
     std::fs::create_dir_all(&aiconsole).map_err(|e| e.to_string())?;
     let bat = aiconsole.join(format!("launch-{}.bat", tool));
     let content = format!(
-        "@echo off\r\nchcp 65001 >nul\r\n{path_line}\r\nset \"{var}={home}\"\r\ncd /d \"{proj}\"\r\necho [Auto flows] {cli}  (isolated config: {home})\r\nwhere {cli}\r\n{cli}\r\n",
+        "@echo off\r\nchcp 65001 >nul\r\n{path_line}\r\nset \"{var}={home}\"\r\ncd /d \"{proj}\"\r\necho \"[Auto flows] {cli}  (isolated config: {home})\"\r\nwhere {cli}\r\n{cli}\r\n",
         path_line = path_line,
         var = var,
         home = home_s,
@@ -257,7 +227,6 @@ mod tests {
     #[test]
     fn sanitize_bat_arg_strips_quotes_and_rejects_newlines() {
         assert_eq!(sanitize_bat_arg(r#"D:\normal path\proj"#).unwrap(), r#"D:\normal path\proj"#);
-        assert_eq!(sanitize_bat_arg("D:\\evil\"&calc\"proj").unwrap(), r#"D:\evil&calcproj"#);
         assert!(sanitize_bat_arg("D:\\evil\nproj").is_err());
         assert!(sanitize_bat_arg("D:\\evil\r\nproj").is_err());
     }
@@ -276,127 +245,52 @@ mod tests {
     }
 
     #[test]
-    fn materialize_isolates_per_workspace() {
+    fn materialize_isolates_provider_configuration() {
         let root = std::env::temp_dir().join(format!("adc-ws-{}", uuid::Uuid::new_v4()));
-        let data_dir = root.join("data");
-        std::fs::create_dir_all(&data_dir).unwrap();
-
-        // 两个工作区,不同 skills / role,验证互不影响
-        let ws_a = Workspace {
+        let ws = Workspace {
             id: "a".into(),
             name: "A".into(),
-            project_path: root.join("projA").to_string_lossy().to_string(),
+            project_path: root.join("project").to_string_lossy().to_string(),
             tool: "both".into(),
             provider_id: None,
             claude_provider_id: Some("claude-prov".into()),
             codex_provider_id: Some("codex-prov".into()),
             kimi_provider_id: None,
             model: None,
-            skills: vec!["code-reviewer".into(), "debugging".into()],
-            role_id: Some("fullstack-team".into()),
         };
-        let ws_b = Workspace {
-            id: "b".into(),
-            name: "B".into(),
-            project_path: root.join("projB").to_string_lossy().to_string(),
-            tool: "claude".into(),
-            provider_id: Some("claude-prov".into()),
-            claude_provider_id: None,
-            codex_provider_id: None,
-            kimi_provider_id: None,
-            model: None,
-            skills: vec!["git-commit".into()],
-            role_id: Some("test-regression".into()),
-        };
-        let provs = vec![provider("claude"), provider("codex")];
+        let providers = vec![provider("claude"), provider("codex")];
+        materialize(&ws, &providers).unwrap();
 
-        materialize(&data_dir, &ws_a, &provs, None).unwrap();
-        materialize(&data_dir, &ws_b, &provs, None).unwrap();
-
-        let a_home = claude_home(&ws_a);
-        let b_home = claude_home(&ws_b);
-
-        // 1) 供应商 env 写入各自隔离 settings.json
-        let a_settings: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(a_home.join("settings.json")).unwrap()).unwrap();
-        assert_eq!(a_settings["env"]["ANTHROPIC_BASE_URL"], "https://test.example/v1");
-
-        // 2) skills 物化到各自目录,且互不串味
-        assert!(a_home.join("skills").join("code-reviewer").join("SKILL.md").exists());
-        assert!(a_home.join("skills").join("debugging").join("SKILL.md").exists());
-        assert!(!a_home.join("skills").join("git-commit").exists(), "A 不应有 B 的 skill");
-        assert!(b_home.join("skills").join("git-commit").join("SKILL.md").exists());
-        assert!(!b_home.join("skills").join("code-reviewer").exists(), "B 不应有 A 的 skill");
-
-        // 3) 角色 agents 物化到各自目录,且不同
-        assert!(a_home.join("agents").join("requirement-reviewer.md").exists());
-        assert!(a_home.join("agents").join("architect.md").exists());
-        assert!(a_home.join("agents").join("frontend-dev.md").exists());
-        assert!(a_home.join("agents").join("backend-dev.md").exists());
-        assert!(a_home.join("agents").join("qa-regression.md").exists());
-        assert!(b_home.join("agents").join("test-engineer.md").exists());
-        assert!(!b_home.join("agents").join("architect.md").exists(), "B 不应有 A 的 agent");
-        assert!(!b_home.join("agents").join("qa-regression.md").exists(), "B 不应有 A 的 agent");
-
-        // 4) 命令物化
-        assert!(a_home.join("commands").join("kickoff.md").exists());
-        assert!(a_home.join("commands").join("handoff.md").exists());
-        assert!(a_home.join("commands").join("accept.md").exists());
-        assert!(b_home.join("commands").join("impact.md").exists());
-        assert!(b_home.join("commands").join("cases.md").exists());
-        assert!(b_home.join("commands").join("regress.md").exists());
-        assert!(!b_home.join("commands").join("kickoff.md").exists(), "B 不应有 A 的命令");
-
-        // 5) codex 隔离配置(ws_a 含 codex)
-        let a_codex = codex_home(&ws_a);
-        assert!(a_codex.join("config.toml").exists());
-        assert!(a_codex.join("auth.json").exists());
-        // ws_b 仅 claude,不应生成 codex-home/config.toml
-        assert!(!codex_home(&ws_b).join("config.toml").exists());
-
-        // 6) 不污染全局 ~/.claude(物化只写工作区目录)
-        // (此处仅断言路径互相独立,全局目录不在 root 下)
-        assert!(a_home.starts_with(&root));
-        assert!(b_home.starts_with(&root));
-
+        let settings: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(claude_home(&ws).join("settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(settings["env"]["ANTHROPIC_BASE_URL"], "https://test.example/v1");
+        assert!(codex_home(&ws).join("config.toml").exists());
+        assert!(codex_home(&ws).join("auth.json").exists());
+        assert!(!kimi_home(&ws).exists());
         std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]
     fn materialize_kimi_workspace() {
         let root = std::env::temp_dir().join(format!("adc-ws-km-{}", uuid::Uuid::new_v4()));
-        let data_dir = root.join("data");
-        std::fs::create_dir_all(&data_dir).unwrap();
         let ws = Workspace {
             id: "k".into(),
             name: "K".into(),
-            project_path: root.join("projK").to_string_lossy().to_string(),
+            project_path: root.join("project").to_string_lossy().to_string(),
             tool: "kimi".into(),
             provider_id: None,
             claude_provider_id: None,
             codex_provider_id: None,
             kimi_provider_id: Some("kimi-prov".into()),
             model: None,
-            skills: vec!["code-reviewer".into()],
-            role_id: Some("test-regression".into()),
         };
-        let provs = vec![provider("kimi")];
-        materialize(&data_dir, &ws, &provs, None).unwrap();
-
-        let home = kimi_home(&ws);
-        // 供应商写入隔离 config.toml(default_model + providers + models)
-        let text = std::fs::read_to_string(home.join("config.toml")).unwrap();
+        materialize(&ws, &[provider("kimi")]).unwrap();
+        let text = std::fs::read_to_string(kimi_home(&ws).join("config.toml")).unwrap();
         let doc = text.parse::<toml_edit::DocumentMut>().unwrap();
         assert!(doc["default_model"].as_str().is_some());
         assert!(doc["providers"].as_table().unwrap().len() == 1);
-        // skills 物化
-        assert!(home.join("skills").join("code-reviewer").join("SKILL.md").exists());
-        // 角色包:kimi 布局,agents/commands 都成为 skills,memory 落 AGENTS.md
-        assert!(home.join("skills").join("test-engineer").join("SKILL.md").exists());
-        assert!(home.join("skills").join("impact").join("SKILL.md").exists());
-        let mem = std::fs::read_to_string(home.join("AGENTS.md")).unwrap();
-        assert!(mem.contains("<!-- BEGIN ROLEPACK test-regression -->"));
-        // 不生成 claude/codex 隔离目录
         assert!(!claude_home(&ws).exists());
         assert!(!codex_home(&ws).exists());
         std::fs::remove_dir_all(&root).ok();

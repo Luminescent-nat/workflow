@@ -20,7 +20,7 @@ pub struct Provider {
     pub key: String,
     #[serde(default)]
     pub model: Option<String>,
-    /// 仅 Codex:wire_api,默认 "chat"(OpenAI 兼容网关)
+    /// 仅 Codex:wire_api,默认 "responses"(codex 0.171.x 起已移除 "chat" 支持)
     #[serde(default)]
     pub wire_api: Option<String>,
     #[serde(default)]
@@ -151,15 +151,15 @@ pub fn import_current(tool: &str) -> Result<Provider, String> {
                 .and_then(|x| x.as_str())
                 .unwrap_or("")
                 .to_string();
-            let base = read_codex_active_base().unwrap_or_default();
+            let (base, wire, model) = read_codex_active();
             Ok(Provider {
                 id: new_id(),
                 tool: "codex".into(),
                 name: "当前 Codex 配置".into(),
                 base_url: base,
                 key,
-                model: None,
-                wire_api: Some("chat".into()),
+                model,
+                wire_api: Some(wire),
                 active: false,
             })
         }
@@ -224,7 +224,7 @@ pub fn write_codex_to(cfg_path: &Path, auth_path: &Path, p: &Provider) -> Result
         .map_err(|e| format!("解析 config.toml 失败: {}", e))?;
 
     let slug = slugify(&p.name, &p.id);
-    let wire = p.wire_api.clone().unwrap_or_else(|| "chat".to_string());
+    let wire = p.wire_api.clone().unwrap_or_else(|| "responses".to_string());
 
     doc["model_provider"] = toml_edit::value(slug.clone());
     if let Some(m) = &p.model {
@@ -252,13 +252,33 @@ pub fn write_codex_to(cfg_path: &Path, auth_path: &Path, p: &Provider) -> Result
     util::atomic_write(cfg_path, doc.to_string().as_bytes())
 }
 
-fn read_codex_active_base() -> Option<String> {
-    let text = std::fs::read_to_string(paths::codex_config()).ok()?;
-    let doc = text.parse::<toml_edit::DocumentMut>().ok()?;
-    let active = doc.get("model_provider")?.as_str()?.to_string();
-    let mp = doc.get("model_providers")?.as_table()?;
-    let entry = mp.get(active.as_str())?.as_table()?;
-    entry.get("base_url")?.as_str().map(|s| s.to_string())
+/// 读取全局 Codex 当前激活供应商的 base_url/wire_api 与顶层 model,导入时保持保真。
+fn read_codex_active() -> (String, String, Option<String>) {
+    let text = std::fs::read_to_string(paths::codex_config()).unwrap_or_default();
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return (String::new(), "chat".into(), None);
+    };
+    let model = doc.get("model").and_then(|x| x.as_str()).map(|s| s.to_string());
+    let active = doc
+        .get("model_provider")
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    let entry = doc
+        .get("model_providers")
+        .and_then(|x| x.as_table())
+        .and_then(|t| t.get(active))
+        .and_then(|x| x.as_table());
+    let base = entry
+        .and_then(|e| e.get("base_url"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let wire = entry
+        .and_then(|e| e.get("wire_api"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("responses")
+        .to_string();
+    (base, wire, model)
 }
 
 fn write_kimi(p: &Provider) -> Result<(), String> {
@@ -266,7 +286,7 @@ fn write_kimi(p: &Provider) -> Result<(), String> {
 }
 
 /// Kimi 官方默认网关(base_url 为空时兜底)。
-const KIMI_DEFAULT_BASE_URL: &str = "https://api.kimi.com/coding/v1";
+pub(crate) const KIMI_DEFAULT_BASE_URL: &str = "https://api.kimi.com/coding/v1";
 /// [models.<alias>] 的必填字段 max_context_size 默认值。
 const KIMI_DEFAULT_MAX_CONTEXT: i64 = 262144;
 
@@ -413,7 +433,7 @@ mod tests {
             base_url: "https://prox/v1".into(),
             key: "sk-2".into(),
             model: Some("gpt-5".into()),
-            wire_api: Some("chat".into()),
+            wire_api: Some("responses".into()),
             active: false,
         };
         write_codex_to(&cfg, &auth, &p).unwrap();
@@ -421,6 +441,7 @@ mod tests {
         assert!(toml.contains("model_provider = \"my-proxy-abc123\""));
         assert!(toml.contains("[model_providers.my-proxy-abc123]"));
         assert!(toml.contains("base_url = \"https://prox/v1\""));
+        assert!(toml.contains("wire_api = \"responses\""));
         assert!(toml.contains("approval_policy")); // 其它字段保留
         let a: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&auth).unwrap()).unwrap();

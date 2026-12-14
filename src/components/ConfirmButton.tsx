@@ -6,6 +6,8 @@ interface Props {
   confirmLabel: string;
   cancelLabel: string;
   children: ReactNode;
+  /** 默认态图标按钮的可访问名称(屏幕阅读器与测试定位用)。 */
+  label?: string;
   /** 默认态按钮样式。 */
   variant?: "primary" | "default" | "danger" | "ghost";
   size?: "sm" | "md" | "lg";
@@ -26,6 +28,7 @@ export default function ConfirmButton({
   confirmLabel,
   cancelLabel,
   children,
+  label,
   variant = "ghost",
   size = "sm",
   disabled = false,
@@ -51,6 +54,7 @@ export default function ConfirmButton({
         size={size}
         disabled={disabled}
         className={className}
+        aria-label={label}
         onClick={() => setArmed(true)}
       >
         {children}

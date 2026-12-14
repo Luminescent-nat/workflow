@@ -66,7 +66,7 @@ export default function QuickStart({
         base_url: pBase.trim(),
         key: pKey.trim(),
         model: pModel.trim() || null,
-        wire_api: tool === "codex" ? "chat" : null,
+        wire_api: tool === "codex" ? "responses" : null,
         active: false,
       });
       await ipc.switchProvider(saved.id);
@@ -91,8 +91,6 @@ export default function QuickStart({
         codex_provider_id: null,
         kimi_provider_id: null,
         model: null,
-        skills: [],
-        role_id: null,
       });
       await ipc.launchWorkspace(ws.id, wTool);
     },

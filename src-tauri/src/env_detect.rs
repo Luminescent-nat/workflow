@@ -96,22 +96,6 @@ fn git_candidates() -> Vec<PathBuf> {
     v
 }
 
-/// 通过 winget list 判断某包是否已安装。
-fn winget_has(id: &str) -> bool {
-    let out = util::run(
-        &installer::winget_path(),
-        &[
-            "list",
-            "--id",
-            id,
-            "-e",
-            "--accept-source-agreements",
-            "--disable-interactivity",
-        ],
-    );
-    out.stdout.contains(id)
-}
-
 fn winget_show_version(id: &str) -> Option<String> {
     let out = util::run(
         &installer::winget_path(),
@@ -178,13 +162,7 @@ fn available_versions(targets: &[&str]) -> BTreeMap<String, Option<String>> {
 
 pub fn detect_all() -> Vec<ToolStatus> {
     let mut list = Vec::new();
-    let versions = available_versions(&[
-        "node",
-        "git",
-        "claude_cli",
-        "codex_cli",
-        "claude_desktop",
-    ]);
+    let versions = available_versions(&["node", "git", "claude_cli", "codex_cli"]);
 
     let node = version_of("node", "-v");
     list.push(ToolStatus {
@@ -257,31 +235,6 @@ pub fn detect_all() -> Vec<ToolStatus> {
         available_version: None,
         note: Some("暂无 winget 一键安装包,请按官方文档手动安装".into()),
         install_target: None,
-    });
-
-    let claude_desktop = winget_has("Anthropic.Claude");
-    list.push(ToolStatus {
-        key: "claude_desktop".into(),
-        name: "Claude 桌面版".into(),
-        category: "desktop".into(),
-        installed: claude_desktop,
-        version: None,
-        available_version: versions.get("claude_desktop").cloned().flatten(),
-        note: None,
-        install_target: Some("claude_desktop".into()),
-    });
-
-    let codex_desktop = appx_version(&["OpenAI.Codex", "OpenAI.ChatGPT-Desktop"]);
-    list.push(ToolStatus {
-        key: "codex_desktop".into(),
-        name: "Codex 桌面版(ChatGPT)".into(),
-        category: "desktop".into(),
-        installed: codex_desktop.is_some(),
-        version: codex_desktop,
-        // 商店版由商店自更新,不查 available_version,UI 不显示更新按钮
-        available_version: None,
-        note: None,
-        install_target: Some("codex_desktop".into()),
     });
 
     list

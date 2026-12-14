@@ -9,7 +9,7 @@ on:
       tag:
         description: "Release tag to upload assets to"
         required: true
-        default: "v1.0.0"
+        default: "v2.1.0"
 
 permissions:
   contents: write
@@ -54,6 +54,9 @@ jobs:
       - name: Type-check frontend
         run: npx tsc -b
 
+      - name: Run frontend tests
+        run: npm test
+
       - name: Run Rust tests
         working-directory: src-tauri
         run: cargo test
@@ -65,6 +68,13 @@ jobs:
         with:
           tagName: ${{ env.RELEASE_TAG }}
           releaseName: "Auto flows ${{ env.RELEASE_TAG }}"
-          releaseBody: "Auto flows v2: SOP 化工作流与 Skills 设计(15 个分类工作流包 + 12 个技能,含步骤门禁与模板契约)、自定义角色包编辑器、会话多来源管理(Claude / Codex / Gemini,支持 ChatGPT 导入)、Codex 主题换肤(5 款原神角色主题 + midnight-pro)、Codex 桌面版(ChatGPT)检测与一键安装、四语言界面。Includes Windows installers (NSIS and MSI)."
+          releaseBody: |
+            ## 多 CLI 协作与交付
+            - 在工作台按成员选择 Claude Code、Codex 或 Kimi Code，启动前检查目录、CLI 和连接配置。
+            - 支持自动、关键决策和引导模式。关键决策模式支持一次成员技术问答，答复与续做分别留证并计入预算。
+            - 按依赖与目录范围精准返工，显示复用来源。工程验证失败时跳过审核；未配置验证时明确标注「仅审核通过」。
+            - 支持 Token、费用、轮次和超时预算，导出 Markdown/JSON 证据，提供四语言界面。
+
+            **升级提示**：移除市场、静态角色包和皮肤管理。Windows 策略可能限制 Codex 写入，请先在临时工程验证。
           releaseDraft: false
           prerelease: false

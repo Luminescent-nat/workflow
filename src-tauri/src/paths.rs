@@ -8,6 +8,38 @@ pub fn home() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 
+// ---- 应用数据根 ----
+/// 应用数据根目录(最终根,config.json、deliveries、logs 等都在其下)。
+///
+/// 发布冒烟测试可用进程环境变量 AUTOFLOWS_DATA_DIR 整体重定向临时 profile:
+/// 值非空且为绝对路径时原样作为最终根,不再追加 auto-flows。覆盖值直接用
+/// std::env::var_os 读取——Windows 上 dirs::data_dir 可能走 SHGetKnownFolderPath
+/// 而非 APPDATA 环境变量,不能依赖它感知该覆盖。已设置但为空、非绝对路径或
+/// 目录创建失败时返回错误(fail closed),绝不回退打开真实用户 profile;
+/// 未设置时保持默认 dirs::data_dir()/auto-flows,创建失败的容忍度与原行为一致。
+pub fn app_data_dir() -> Result<PathBuf, String> {
+    if let Some(raw) = std::env::var_os("AUTOFLOWS_DATA_DIR") {
+        if raw.is_empty() {
+            return Err("AUTOFLOWS_DATA_DIR 已设置但为空,拒绝回退到真实用户配置目录".into());
+        }
+        let dir = PathBuf::from(raw);
+        if !dir.is_absolute() {
+            return Err(format!(
+                "AUTOFLOWS_DATA_DIR 必须是绝对路径,实际为:{}",
+                dir.display()
+            ));
+        }
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("无法创建 AUTOFLOWS_DATA_DIR 目录 {}:{e}", dir.display()))?;
+        return Ok(dir);
+    }
+    let dir = dirs::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("auto-flows");
+    let _ = std::fs::create_dir_all(&dir);
+    Ok(dir)
+}
+
 // ---- Claude Code ----
 pub fn claude_dir() -> PathBuf {
     home().join(".claude")

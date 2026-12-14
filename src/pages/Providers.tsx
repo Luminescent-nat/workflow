@@ -13,7 +13,7 @@ import { useI18n } from "@/i18n";
 
 const emptyDraft = (tool: Tool): Provider => ({
   id: "", tool, name: "", base_url: "", key: "", model: null,
-  wire_api: tool === "codex" ? "chat" : null, active: false,
+  wire_api: tool === "codex" ? "responses" : null, active: false,
 });
 
 const TOOL_LABELS: Record<Tool, string> = { claude: "Claude", codex: "Codex", kimi: "Kimi" };
@@ -78,9 +78,9 @@ function ProviderForm({ draft, onChange, onSubmit, submitting }: {
       </Field>
       {draft.tool === "codex" && (
         <Field label="wire_api">
-          <select className="form-input" value={draft.wire_api ?? "chat"} onChange={(e) => set({ wire_api: e.target.value })}>
-            <option value="chat">{t("providers.chatGateway")}</option>
+          <select className="form-input" value={draft.wire_api ?? "responses"} onChange={(e) => set({ wire_api: e.target.value })}>
             <option value="responses">{t("providers.responsesApi")}</option>
+            <option value="chat">{t("providers.chatGateway")}</option>
           </select>
         </Field>
       )}

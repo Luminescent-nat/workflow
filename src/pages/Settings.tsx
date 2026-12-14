@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { RefreshCw, Copy, History, Loader2, Info, Globe, Bug, Archive } from "lucide-react";
+import { RefreshCw, Copy, History, Loader2, Info, Globe, Bug } from "lucide-react";
 import clsx from "clsx";
 import PageHeader from "@/components/PageHeader";
 import Button from "@/components/Button";
@@ -44,24 +44,6 @@ function LanguageCard({ onMsg }: { onMsg: (m: Msg) => void }) {
       <select className="form-input max-w-xs" value={language} onChange={(e) => { const next = e.target.value as Language; setLanguage(next); onMsg({ ok: true, text: translate(next, "settings.language.saved") }); }}>
         {languageOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select>
-    </div>
-  );
-}
-
-function CatalogUrlCard({ onMsg }: { onMsg: (m: Msg) => void }) {
-  const { t } = useI18n();
-  const [url, setUrl] = useState(() => localStorage.getItem("catalogUrl") ?? "");
-  return (
-    <div className="surface-card p-4">
-      <div className="mb-3 flex items-center gap-2">
-        <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--brand-100)] text-[var(--brand-500)]"><Archive size={14} /></div>
-        <div className="text-sm font-semibold text-[var(--brand-900)]">{t("settings.catalog.title")}</div>
-      </div>
-      <div className="flex gap-2">
-        <input className="form-input" value={url} onChange={(e) => setUrl(e.target.value)} placeholder={t("settings.catalog.placeholder")} />
-        <Button variant="default" size="sm" onClick={() => { localStorage.setItem("catalogUrl", url); onMsg({ ok: true, text: t("settings.catalog.saved") }); }}>{t("settings.catalog.save")}</Button>
-      </div>
-      <div className="mt-2 text-[11px] text-[var(--brand-400)]">{t("settings.catalog.help")}</div>
     </div>
   );
 }
@@ -169,7 +151,6 @@ export default function Settings() {
         <div className="grid gap-4 lg:grid-cols-2">
           <AppInfoCard />
           <LanguageCard onMsg={setMsg} />
-          <CatalogUrlCard onMsg={setMsg} />
           <div className="lg:col-span-2"><DebugCenter onMsg={setMsg} /></div>
           <div className="lg:col-span-2"><SnapshotsCard onMsg={setMsg} /></div>
         </div>

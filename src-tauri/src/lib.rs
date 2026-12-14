@@ -2,13 +2,13 @@
 #![allow(dead_code)]
 
 mod conversations;
+mod delivery;
 mod env_detect;
+mod graph;
 mod installer;
 mod logs;
-mod market;
 mod paths;
 mod providers;
-mod roles;
 mod snapshots;
 mod state;
 mod store;
@@ -21,8 +21,8 @@ use std::sync::Mutex;
 use tauri::Manager;
 
 use conversations::{ConversationSourceInfo, SessionInfo};
+use delivery::DeliveryRun;
 use logs::LogEntry;
-use market::{McpServer, SkillItem};
 use providers::Provider;
 use state::AppState;
 use util::CmdOutput;
@@ -66,29 +66,18 @@ fn workspaces_of(state: &AppState) -> Vec<Workspace> {
         .unwrap_or_default()
 }
 
-/// ws:<dir> 作用域必须位于某个已注册工作区的 <project>/.aiconsole/ 之下,防止任意目录写入。
-/// "global" / "codex-global" / "kimi-global" 直接放行。
+#[cfg(test)]
 fn validate_ws_scope(scope: &str, workspaces: &[Workspace]) -> Result<(), String> {
     if scope == "global" || scope == "codex-global" || scope == "kimi-global" {
         return Ok(());
     }
-    let Some(raw) = scope.strip_prefix("ws:") else {
-        return Err(format!("未知范围: {}", scope));
-    };
-    let target =
-        std::fs::canonicalize(raw).map_err(|e| format!("无法解析范围路径 {}: {}", raw, e))?;
-    for ws in workspaces {
-        let root = PathBuf::from(&ws.project_path).join(".aiconsole");
-        if let Ok(root) = std::fs::canonicalize(&root) {
-            if target.starts_with(&root) {
-                return Ok(());
-            }
-        }
-    }
-    Err(format!(
-        "范围路径不在任何已注册工作区的 .aiconsole 之下: {}",
-        raw
-    ))
+    let raw = scope.strip_prefix("ws:").ok_or_else(|| "未知范围".to_string())?;
+    let target = std::fs::canonicalize(raw).map_err(|e| e.to_string())?;
+    let allowed = workspaces.iter().any(|ws| {
+        std::fs::canonicalize(PathBuf::from(&ws.project_path).join(".aiconsole"))
+            .is_ok_and(|root| target.starts_with(root))
+    });
+    allowed.then_some(()).ok_or_else(|| "范围路径不在已注册工作区内".into())
 }
 
 /// 会话文件路径白名单:各来源的 session_scope(新增来源自动纳入)、
@@ -219,136 +208,170 @@ fn import_current_provider(tool: String) -> Result<Provider, String> {
     providers::import_current(&tool)
 }
 
-// ---- 功能5 市场(Skills + MCP)----
+// ---- 多 CLI 交付运行 ----
 
 #[tauri::command]
-fn list_skills(state: tauri::State<AppState>) -> Vec<SkillItem> {
-    market::skills_catalog(&state.data_dir)
+async fn model_catalog(state: tauri::State<'_, AppState>, tool: String, provider_id: String) -> Result<delivery::catalog::ModelCatalog,String> {
+    if provider_id == "@local" {
+        return tauri::async_runtime::spawn_blocking(move || delivery::catalog::local(&tool)).await.map_err(|_| "模型目录查询失败")?;
+    }
+    let provider = state.config.lock().map_err(|_| "配置锁定失败")?.providers.iter()
+        .find(|p| p.tool == tool && p.id == provider_id).cloned().ok_or("供应商不存在")?;
+    delivery::catalog::provider(&provider).await
 }
 
 #[tauri::command]
-fn install_skill(state: tauri::State<AppState>, id: String, target: Option<String>) -> Result<(), String> {
-    let target = target.unwrap_or_else(|| "claude".to_string());
-    let r = market::install_skill_for(&state.data_dir, &id, &target);
-    state.log(
-        if r.is_ok() { "info" } else { "error" },
-        "market",
-        format!("安装 skill {} -> {}: {}", id, target, if r.is_ok() { "ok".into() } else { format!("{:?}", r) }),
-    );
-    r
+fn list_model_profiles(state: tauri::State<AppState>) -> Result<Vec<delivery::catalog::ModelProfile>, String> {
+    Ok(state.config.lock().map_err(|_| "配置锁定失败")?.model_profiles.clone())
 }
 
 #[tauri::command]
-fn remove_skill(state: tauri::State<AppState>, id: String, target: Option<String>) -> Result<(), String> {
-    let target = target.unwrap_or_else(|| "both".to_string());
-    let r = market::remove_skill_for(&state.data_dir, &id, &target);
-    state.log("info", "market", format!("移除 skill {} -> {}", id, target));
-    r
+fn save_model_profile(state: tauri::State<AppState>, profile: delivery::catalog::ModelProfile) -> Result<(),String> {
+    profile.validate()?;
+    let mut cfg = state.config.lock().map_err(|_| "配置锁定失败")?;
+    if profile.tool != "external" && profile.provider_id!="@local" && !cfg.providers.iter().any(|p| p.id==profile.provider_id && p.tool==profile.tool){
+        return Err("供应商不存在".into());
+    }
+    let fields = [&profile.provider_id,&profile.model,&profile.display_name,&profile.skills];
+    if cfg.providers.iter().any(|p|!p.key.is_empty() && fields.iter().any(|s|s.contains(&p.key))) {return Err("模型资料包含供应商密钥".into());}
+    let old = cfg.model_profiles.clone();
+    cfg.model_profiles.retain(|p|!p.same_model(&profile));
+    cfg.model_profiles.push(profile);
+    if let Err(e)=store::save(&state.config_path,&cfg){cfg.model_profiles=old;return Err(e);}
+    Ok(())
 }
 
 #[tauri::command]
-fn list_mcp(state: tauri::State<AppState>) -> Vec<McpServer> {
-    market::mcp_catalog(&state.data_dir)
+fn list_delivery_runs(state: tauri::State<AppState>) -> Vec<DeliveryRun> {
+    delivery::list(&state.data_dir)
 }
 
 #[tauri::command]
-fn apply_mcp(
+fn team_design(state: tauri::State<AppState>, workspace_id: String) -> Result<Option<delivery::team::TeamDesign>, String> {
+    let cfg = state.config.lock().map_err(|_| "配置锁定失败")?;
+    Ok(cfg.team_designs.get(&workspace_id).cloned())
+}
+
+#[tauri::command]
+fn team_directories(state: tauri::State<AppState>, workspace_id: String) -> Result<Vec<String>, String> {
+    let cfg = state.config.lock().map_err(|_| "配置锁定失败")?;
+    let ws = cfg.workspaces.iter().find(|w| w.id == workspace_id).ok_or("工作区不存在")?;
+    let root = Path::new(&ws.project_path);
+    Ok(["frontend","web","client","src","backend","server","api","src-tauri","docs","documentation"]
+        .into_iter().filter(|name| root.join(name).is_dir()).map(str::to_string).collect())
+}
+
+#[tauri::command]
+fn save_team_design(state: tauri::State<AppState>, workspace_id: String, design: delivery::team::TeamDesign) -> Result<(), String> {
+    let mut cfg = state.config.lock().map_err(|_| "配置锁定失败")?;
+    if !cfg.workspaces.iter().any(|ws| ws.id == workspace_id) { return Err("请选择已注册的工作区".into()); }
+    delivery::team::design_secrets(&design,&cfg.providers)?;
+    let previous = cfg.team_designs.insert(workspace_id.clone(), design);
+    if let Err(e) = store::save(&state.config_path, &cfg) {
+        cfg.team_designs.remove(&workspace_id);
+        if let Some(old) = previous { cfg.team_designs.insert(workspace_id,old); }
+        return Err(e);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn team_preflight(state: tauri::State<'_, AppState>, workspace_id: String, design: delivery::team::TeamDesign) -> Result<delivery::team::preflight::Preflight, String> {
+    let (workspace, providers) = {
+        let cfg = state.config.lock().map_err(|_| "配置锁定失败")?;
+        let workspace = cfg.workspaces.iter().find(|w| w.id == workspace_id).cloned().ok_or("工作区不存在")?;
+        (workspace, cfg.providers.clone())
+    };
+    tauri::async_runtime::spawn_blocking(move || delivery::team::preflight::inspect(&workspace, &design, &providers))
+        .await.map_err(|_| "工作区检查失败".to_string())?
+}
+
+#[tauri::command]
+fn publish_team_task(state: tauri::State<AppState>, workspace_id: String, objective: String, design: delivery::team::TeamDesign, interaction: Option<String>) -> Result<DeliveryRun, String> {
+    let interaction = match interaction.as_deref() {
+        None | Some("automatic") => delivery::Interaction::Automatic,
+        Some("decisions") => delivery::Interaction::Decisions,
+        Some("guided") => delivery::Interaction::Guided,
+        Some(_) => return Err("interaction 仅支持 automatic、decisions 或 guided".into()),
+    };
+    let cfg = state.config.lock().map_err(|_| "配置锁定失败")?;
+    delivery::team::start_with_interaction(&state.dispatcher,&state.data_dir,workspace_id,objective,design,&cfg.workspaces,&cfg.providers,interaction)
+}
+
+/// 任务室快照：事件、发送能力与等待节点全部由后端持久化状态生成。
+#[tauri::command]
+fn task_room(state: tauri::State<AppState>, run_id: String) -> Result<delivery::room::Room, String> {
+    delivery::room::snapshot(&state.data_dir, &run_id)
+}
+
+#[tauri::command]
+fn stop_team_task(state: tauri::State<AppState>, run_id: String) -> Result<delivery::room::Room, String> {
+    state.dispatcher.stop_team(&state.data_dir, &run_id)
+}
+
+/// 持久化用户消息（clientId 有界幂等去重）并返回任务室快照。
+#[tauri::command]
+fn send_task_message(state: tauri::State<AppState>, run_id: String, node_id: String, text: String, client_id: String) -> Result<delivery::room::Room, String> {
+    delivery::room::send_message(&state.data_dir, &run_id, &node_id, &text, &client_id)
+}
+
+/// 明确继续/跳过当前引导门，只唤醒对应工人，并返回任务室快照。
+#[tauri::command]
+fn continue_task(state: tauri::State<AppState>, run_id: String, node_id: String) -> Result<delivery::room::Room, String> {
+    delivery::room::continue_gate(&state.data_dir, &run_id, &node_id)
+}
+
+#[tauri::command]
+fn start_delivery(
     state: tauri::State<AppState>,
-    server: McpServer,
-    targets: Vec<String>,
-) -> Result<(), String> {
-    let r = market::apply_mcp(&state.data_dir, &server, &targets);
+    input: delivery::NewDeliveryRun,
+) -> Result<DeliveryRun, String> {
+    start_delivery_batch(state, vec![input])?.pop().ok_or_else(|| "未创建交付".into())
+}
+
+#[tauri::command]
+fn start_delivery_batch(state: tauri::State<AppState>, inputs: Vec<delivery::NewDeliveryRun>) -> Result<Vec<DeliveryRun>, String> {
+    let cfg = state.config.lock().map_err(|_| "配置锁定失败")?;
+    state.dispatcher.start(&state.data_dir, inputs, &cfg.workspaces, &cfg.providers)
+}
+
+#[tauri::command]
+fn delete_delivery(state: tauri::State<AppState>, id: String) -> Result<(), String> {
+    let result = delivery::delete(&state.data_dir, &id);
     state.log(
-        if r.is_ok() { "info" } else { "error" },
-        "market",
-        format!("配置 MCP {} → {:?}", server.name, targets),
+        if result.is_ok() { "info" } else { "error" },
+        "delivery",
+        format!("删除交付运行 {}: {:?}", id, result),
     );
-    r
+    result
 }
 
 #[tauri::command]
-fn import_mcp(target: String) -> Result<Vec<McpServer>, String> {
-    market::import_mcp(&target)
-}
-
-#[tauri::command]
-fn remove_mcp(
+fn export_delivery(
     state: tauri::State<AppState>,
-    name: String,
-    targets: Vec<String>,
-) -> Result<(), String> {
-    let r = market::remove_mcp(&state.data_dir, &name, &targets);
-    state.log("info", "market", format!("移除 MCP {} ← {:?}", name, targets));
-    r
+    id: String,
+    out_dir: String,
+) -> Result<String, String> {
+    delivery::export(&state.data_dir, &id, &out_dir)
 }
 
+/// 返回发布时锁定的团队图，兼容旧交付运行。
 #[tauri::command]
-async fn refresh_catalog(state: tauri::State<'_, AppState>, url: String) -> Result<String, String> {
-    let dir = state.data_dir.clone();
-    let r = market::refresh_catalog(&dir, &url).await;
-    state.log(
-        if r.is_ok() { "info" } else { "error" },
-        "market",
-        format!("在线刷新目录: {}", if r.is_ok() { "ok".into() } else { format!("{:?}", r) }),
-    );
-    r
+fn delivery_graph(
+    state: tauri::State<AppState>,
+    id: String,
+) -> Result<crate::graph::DeliveryGraph, String> {
+    let run = delivery::load(&state.data_dir, &id)?;
+    if let Some(team)=&run.team { return crate::graph::team_graph(team); }
+    Ok(crate::graph::default_graph(
+        run.leader,
+        run.worker,
+        run.reviewer,
+        run.verification_command,
+    ))
 }
 
-// ---- 功能6 角色工作流 ----
-
-/// 组装角色包来源目录:内置 dev 路径、打包资源目录(取不到则跳过)、用户目录。
-fn role_dirs(app: &tauri::AppHandle, data_dir: &Path) -> Vec<roles::PackSource> {
-    roles::pack_sources(app.path().resource_dir().ok(), data_dir)
-}
-
-#[tauri::command]
-fn list_roles(app: tauri::AppHandle, state: tauri::State<AppState>) -> roles::RolesView {
-    roles::view(&role_dirs(&app, &state.data_dir))
-}
-
-#[tauri::command]
-fn apply_role(app: tauri::AppHandle, state: tauri::State<AppState>, id: String, scope: String) -> Result<(), String> {
-    let r = validate_ws_scope(&scope, &workspaces_of(&state))
-        .and_then(|_| roles::apply(&role_dirs(&app, &state.data_dir), &state.data_dir, &id, &scope));
-    state.log(
-        if r.is_ok() { "info" } else { "error" },
-        "roles",
-        format!("应用角色包 {} ({})", id, scope),
-    );
-    r
-}
-
-#[tauri::command]
-fn remove_role(app: tauri::AppHandle, state: tauri::State<AppState>, id: String, scope: String) -> Result<(), String> {
-    let r = validate_ws_scope(&scope, &workspaces_of(&state))
-        .and_then(|_| roles::remove(&role_dirs(&app, &state.data_dir), &state.data_dir, &id, &scope));
-    state.log("info", "roles", format!("移除角色包 {} ({})", id, scope));
-    r
-}
-
-#[tauri::command]
-fn save_user_role(state: tauri::State<AppState>, pack: roles::RolePack) -> Result<(), String> {
-    let r = roles::save_user(&state.data_dir, &pack);
-    state.log(
-        if r.is_ok() { "info" } else { "error" },
-        "roles",
-        format!("保存自定义角色包 {}", pack.id),
-    );
-    r
-}
-
-#[tauri::command]
-fn delete_user_role(state: tauri::State<AppState>, id: String) -> Result<(), String> {
-    let r = roles::delete_user(&state.data_dir, &id);
-    state.log(
-        if r.is_ok() { "info" } else { "error" },
-        "roles",
-        format!("删除自定义角色包 {}", id),
-    );
-    r
-}
-
-// ---- 功能8 工作区 ----
+// ---- 工作区 ----
 
 #[tauri::command]
 fn list_workspaces(state: tauri::State<AppState>) -> Vec<Workspace> {
@@ -374,6 +397,7 @@ fn delete_workspace(state: tauri::State<AppState>, id: String) -> Result<(), Str
     {
         let mut cfg = state.config.lock().map_err(|_| "配置锁定失败".to_string())?;
         workspaces::delete(&mut cfg.workspaces, &id);
+        cfg.team_designs.remove(&id);
     }
     state.save_config()?;
     state.log("info", "workspaces", format!("删除工作区: {}", id));
@@ -381,7 +405,7 @@ fn delete_workspace(state: tauri::State<AppState>, id: String) -> Result<(), Str
 }
 
 #[tauri::command]
-async fn materialize_workspace(app: tauri::AppHandle, state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
+async fn materialize_workspace(state: tauri::State<'_, AppState>, id: String) -> Result<(), String> {
     let (ws, provs) = {
         let cfg = state.config.lock().map_err(|_| "配置锁定失败".to_string())?;
         let ws = cfg
@@ -392,11 +416,9 @@ async fn materialize_workspace(app: tauri::AppHandle, state: tauri::State<'_, Ap
             .ok_or_else(|| "工作区不存在".to_string())?;
         (ws, cfg.providers.clone())
     };
-    let data_dir = state.data_dir.clone();
     let ws_for_task = ws.clone();
-    let resource_dir = app.path().resource_dir().ok();
     let r = tauri::async_runtime::spawn_blocking(move || {
-        workspaces::materialize(&data_dir, &ws_for_task, &provs, resource_dir)
+        workspaces::materialize(&ws_for_task, &provs)
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -410,7 +432,6 @@ async fn materialize_workspace(app: tauri::AppHandle, state: tauri::State<'_, Ap
 
 #[tauri::command]
 async fn launch_workspace(
-    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     id: String,
     tool: String,
@@ -425,12 +446,10 @@ async fn launch_workspace(
             .ok_or_else(|| "工作区不存在".to_string())?;
         (ws, cfg.providers.clone())
     };
-    let data_dir = state.data_dir.clone();
     let ws_for_task = ws.clone();
     let tool_for_task = tool.clone();
-    let resource_dir = app.path().resource_dir().ok();
     let r = tauri::async_runtime::spawn_blocking(move || {
-        workspaces::materialize(&data_dir, &ws_for_task, &provs, resource_dir)?;
+        workspaces::materialize(&ws_for_task, &provs)?;
         workspaces::launch(&ws_for_task, &tool_for_task)
     })
     .await
@@ -762,6 +781,9 @@ fn join_path(parts: Vec<String>) -> String {
 #[tauri::command]
 fn list_all_snapshots(state: tauri::State<AppState>) -> Vec<snapshots::SnapshotManifest> {
     snapshots::list_all(&state.data_dir)
+        .into_iter()
+        .filter(|s| s.scope.starts_with("provider:") || s.scope == "conversation")
+        .collect()
 }
 
 #[tauri::command]
@@ -770,6 +792,13 @@ fn restore_snapshot(
     scope: String,
     id: String,
 ) -> Result<(), String> {
+    // 与 list_all_snapshots 的过滤一致:只允许还原供应商与会话快照,拒绝任意 scope。
+    if !matches!(
+        scope.as_str(),
+        "provider:claude" | "provider:codex" | "provider:kimi" | "conversation"
+    ) {
+        return Err("该快照范围不支持还原".into());
+    }
     let r = snapshots::restore(&state.data_dir, &scope, &id);
     state.log(
         if r.is_ok() { "info" } else { "error" },
@@ -783,14 +812,12 @@ fn restore_snapshot(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_fs::init())
         .setup(|app| {
-            let data_dir = dirs::data_dir()
-                .unwrap_or_else(std::env::temp_dir)
-                .join("auto-flows");
-            let _ = std::fs::create_dir_all(&data_dir);
+            // 数据根支持 AUTOFLOWS_DATA_DIR 临时 profile 隔离(见 paths::app_data_dir);
+            // 覆盖值非法或创建失败时在此 fail closed,不会打开真实用户 profile。
+            let data_dir = paths::app_data_dir()?;
+            delivery::recover_interrupted(&data_dir);
 
             let log_file = data_dir.join("logs").join("app.log");
             if let Some(p) = log_file.parent() {
@@ -806,6 +833,7 @@ pub fn run() {
             }
 
             app.manage(AppState {
+                dispatcher: delivery::Dispatcher::default(),
                 data_dir,
                 config_path,
                 config: Mutex::new(config),
@@ -825,19 +853,24 @@ pub fn run() {
             delete_provider,
             switch_provider,
             import_current_provider,
-            list_skills,
-            install_skill,
-            remove_skill,
-            list_mcp,
-            apply_mcp,
-            import_mcp,
-            remove_mcp,
-            refresh_catalog,
-            list_roles,
-            apply_role,
-            remove_role,
-            save_user_role,
-            delete_user_role,
+            list_delivery_runs,
+            team_design,
+            model_catalog,
+            list_model_profiles,
+            save_model_profile,
+            team_directories,
+            save_team_design,
+            team_preflight,
+            publish_team_task,
+            task_room,
+            send_task_message,
+            continue_task,
+            stop_team_task,
+            start_delivery,
+            start_delivery_batch,
+            delete_delivery,
+            export_delivery,
+            delivery_graph,
             list_workspaces,
             upsert_workspace,
             delete_workspace,

@@ -216,7 +216,7 @@ export default function Environment() {
   const minimalOk = !!node?.installed && !!npm?.installed;
   const pendingTarget = mutation.isPending ? mutation.variables?.target : undefined;
 
-  const groups = (["runtime", "cli", "desktop"] as const).map((cat) => ({
+  const groups = (["runtime", "cli"] as const).map((cat) => ({
     cat,
     items: tools.filter((t) => t.category === cat),
   }));
@@ -226,8 +226,8 @@ export default function Environment() {
   const cliInstalledCount = CLI_CARDS.filter((c) => tools.find((x) => x.key === c.envKey)?.installed).length;
   const workspaceList = workspaces ?? [];
   const checks = [
-    { ok: minimalOk, label: t("dashboard.checkRuntime"), to: "/" },
-    { ok: cliInstalledCount > 0, label: t("dashboard.checkCli"), to: "/" },
+    { ok: minimalOk, label: t("dashboard.checkRuntime"), to: "/environment" },
+    { ok: cliInstalledCount > 0, label: t("dashboard.checkCli"), to: "/environment" },
     { ok: allProviders.length > 0, label: t("dashboard.checkProvider"), to: "/providers" },
     { ok: workspaceList.length > 0, label: t("dashboard.checkWorkspace"), to: "/workspaces" },
   ];

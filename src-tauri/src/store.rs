@@ -11,6 +11,10 @@ use crate::workspaces::Workspace;
 #[derive(Serialize, Deserialize, Default)]
 pub struct AppConfig {
     #[serde(default)]
+    pub model_profiles: Vec<crate::delivery::catalog::ModelProfile>,
+    #[serde(default)]
+    pub team_designs: std::collections::HashMap<String, crate::delivery::team::TeamDesign>,
+    #[serde(default)]
     pub providers: Vec<Provider>,
     #[serde(default)]
     pub workspaces: Vec<Workspace>,

@@ -1,7 +1,0 @@
-{
-  "installers": [
-    { "id": "bmad", "name": "BMAD-METHOD", "description": "敏捷式多角色 AI 开发方法(分析/PM/架构/开发/QA)", "command": "npx bmad-method install" },
-    { "id": "spec-kit", "name": "Spec Kit", "description": "GitHub 规格驱动开发(/specify /plan /tasks /implement)", "command": "uvx --from git+https://github.com/github/spec-kit.git specify init ." },
-    { "id": "superpowers", "name": "Superpowers", "description": "Claude Code 技能插件(头脑风暴/计划/TDD)", "command": "/plugin marketplace add obra/superpowers-marketplace  然后  /plugin install superpowers" }
-  ]
-}

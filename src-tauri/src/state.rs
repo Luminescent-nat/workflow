@@ -7,6 +7,7 @@ use crate::logs::LogBuffer;
 use crate::store::AppConfig;
 
 pub struct AppState {
+    pub dispatcher: crate::delivery::Dispatcher,
     /// 应用数据目录(%APPDATA%/auto-flows)
     pub data_dir: PathBuf,
     /// SSOT 配置文件路径(config.json)
