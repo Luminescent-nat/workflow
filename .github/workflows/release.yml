@@ -75,6 +75,6 @@ jobs:
             - 按依赖与目录范围精准返工，显示复用来源。工程验证失败时跳过审核；未配置验证时明确标注「仅审核通过」。
             - 支持 Token、费用、轮次和超时预算，导出 Markdown/JSON 证据，提供四语言界面。
 
-            **升级提示**：移除市场、静态角色包和皮肤管理。Windows 策略可能限制 Codex 写入，请先在临时工程验证。
+            **使用提示**：Windows 策略可能限制 Codex 写入，请先在临时工程验证。
           releaseDraft: false
           prerelease: false

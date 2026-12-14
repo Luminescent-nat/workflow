@@ -2,14 +2,16 @@
 
 Auto flows 2.1.0 是一套任务优先的 Windows 本地多 CLI 交付工具。输入真实工程目标后，可在任务室查看节点活动、实际输出、人工消息、交接、验证、审核、预算和证据。原有团队设计、模型分工、价格资料以及单项/批量交付继续可用。
 
-[快速上手](docs/QUICKSTART.zh-CN.md) · [开发与测试](docs/development.md) · [任务室与协作协议](docs/task-room-architecture.md)
+[下载 Windows x64 内测包](https://github.com/Luminescent-nat/workflow/releases/download/preview-2.1.0/Auto-flows-2.1.0-Windows-preview.zip) · [版本说明与校验值](https://github.com/Luminescent-nat/workflow/releases/tag/preview-2.1.0) · [快速上手](docs/QUICKSTART.zh-CN.md) · [开发与测试](docs/development.md) · [任务室与协作协议](docs/task-room-architecture.md)
+
+解压后运行 `auto-flows.exe`。这是未签名的 Windows 内测版，需安装 WebView2，并自行配置至少一个可用的 CLI。压缩包不含账号或凭证。
 
 ## 2.1.0 内测版更新
 
 - **一个任务，多种 CLI**：Claude Code、Codex、Kimi Code 可分别负责规划、执行与审核。每个成员独立选择连接、模型和工作目录，启动前检查本机配置。
 - **减少人工转述**：默认只在关键决策时等待用户。成员可就接口问题进行一次只读问答，交接内容和消息送达状态可追溯。
 - **减少重复调用**：审核明确指出问题成员时，只重做受影响的工作；验证失败则跳过审核并重新执行。每轮显示复用来源、预算和验收证据。
-- **升级注意**：本版移除了市场、静态角色包和皮肤管理，旧交付记录仍可查看。Windows 策略可能限制 Codex 写入，建议先在临时工程验证，并为任务配置可信的测试命令。
+- **升级注意**：旧交付记录仍可查看。Windows 策略可能限制 Codex 写入，建议先在临时工程验证，并为任务配置可信的测试命令。
 
 ## 从任务到交付
 
